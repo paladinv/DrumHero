@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Instrument, PracticePattern, SongInstrument } from "@/lib/types";
+import type { Instrument, PracticePattern, SongInstrument, TrainerVoice } from "@/lib/types";
 import { useLocalization } from "./LocalizationProvider";
 
 const STAFF_Y = [36, 54, 72, 90, 108];
@@ -47,7 +47,7 @@ export type DrumNotationFrame = {
   autoFollow?: boolean;
   emptyCountLabel?: string;
   showRests?: boolean;
-  editor?: { instrument: Instrument; onToggle: (step: number) => void; isActive: (step: number) => boolean; isEnabled: (step: number) => boolean; label?: (step: number, active: boolean) => string };
+  editor?: { instrument: TrainerVoice; onToggle: (step: number) => void; isActive: (step: number) => boolean; isEnabled: (step: number) => boolean; label?: (step: number, active: boolean) => string };
   tupletLabel?: string;
   tupletGroupSteps?: number;
   groupBoundaries?: number[];
@@ -295,7 +295,7 @@ export function DrumStaffNotation({ frame, showRhythmStems = true, improvisation
   </section>;
 }
 
-export function TrainerNotationView({ pattern, currentStep, meter: meterOverride, showRhythmStems = true, compact = false, editor, tupletLabel: tupletLabelOverride, grouping, feedback, barActions }: { pattern: PracticePattern; currentStep?: number; meter?: string; showRhythmStems?: boolean; compact?: boolean; editor?: { instrument: Instrument; onToggle: (step: number) => void; isActive: (step: number) => boolean; isEnabled: (step: number) => boolean; label?: (step: number, active: boolean) => string }; tupletLabel?: string; grouping?: number[]; feedback?: Array<{ instrument: Instrument; step: number; review: NonNullable<DrumNotationEvent["review"]>; count?: number }>; barActions?: { selectedBar?: number; onSelect: (bar: number) => void } }) {
+export function TrainerNotationView({ pattern, currentStep, meter: meterOverride, showRhythmStems = true, compact = false, editor, tupletLabel: tupletLabelOverride, grouping, feedback, barActions }: { pattern: PracticePattern; currentStep?: number; meter?: string; showRhythmStems?: boolean; compact?: boolean; editor?: { instrument: TrainerVoice; onToggle: (step: number) => void; isActive: (step: number) => boolean; isEnabled: (step: number) => boolean; label?: (step: number, active: boolean) => string }; tupletLabel?: string; grouping?: number[]; feedback?: Array<{ instrument: TrainerVoice; step: number; review: NonNullable<DrumNotationEvent["review"]>; count?: number }>; barActions?: { selectedBar?: number; onSelect: (bar: number) => void } }) {
   const { t } = useLocalization();
   const stepsPerBeat = pattern.subdivision / 4;
   const totalSteps = Math.max(1, Math.round(pattern.beats * stepsPerBeat));

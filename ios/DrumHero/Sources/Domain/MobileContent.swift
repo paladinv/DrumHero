@@ -41,11 +41,12 @@ struct PatternHit: Codable, Hashable, Identifiable {
     var ghost: Bool?
     var sticking: String?
     var timingOffsetMs: Double?
+    var sightSubdivision: Int? = nil
     var id: String { "\(step)-\(instrument.rawValue)-\(accent)" }
 }
 
 extension PatternHit {
-    private enum CodingKeys: String, CodingKey { case step, instrument, accent, articulation, midiArticulationTarget, velocityTarget, velocity, ghost, sticking, timingOffsetMs }
+    private enum CodingKeys: String, CodingKey { case step, instrument, accent, articulation, midiArticulationTarget, velocityTarget, velocity, ghost, sticking, timingOffsetMs, sightSubdivision }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -59,6 +60,7 @@ extension PatternHit {
         ghost = try values.decodeIfPresent(Bool.self, forKey: .ghost)
         sticking = try values.decodeIfPresent(String.self, forKey: .sticking)
         timingOffsetMs = try values.decodeIfPresent(Double.self, forKey: .timingOffsetMs)
+        sightSubdivision = try values.decodeIfPresent(Int.self, forKey: .sightSubdivision)
     }
 }
 

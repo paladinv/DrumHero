@@ -3,10 +3,11 @@ import { parseTrainerState, retainTrainerRoundHistory, trainerStateForCloud } fr
 import type { ProgressState } from "@/lib/types";
 import type { TrainerState } from "@/lib/trainer";
 import { parseEarChallengePacks, parseEarHistory, parseEarReviewSchedule, type EarChallengePack, type EarResult, type EarReviewItem } from "@/lib/ear-training";
-import { mergeSightAttempts, parseSightHistory, type SightAttempt } from "@/lib/sight-reading";
+import { mergeSightAttempts, parseSightGoal, parseSightHistory, parseSightTemplates, type SightAttempt, type SightCustomTemplate, type SightReadingCloudData } from "@/lib/sight-reading";
 
 export type EarPracticeCloudData = { history: EarResult[]; reviewSchedule: EarReviewItem[]; challengePacks: EarChallengePack[] };
-export type PracticeCloudData = { version: 1; progress: ProgressState; trainer: TrainerState; earTraining?: EarPracticeCloudData; sightReading?: SightAttempt[] };
+export type { SightReadingCloudData } from "@/lib/sight-reading";
+export type PracticeCloudData = { version: 1; progress: ProgressState; trainer: TrainerState; earTraining?: EarPracticeCloudData; sightReading?: SightReadingCloudData };
 
 export function parseEarPracticeCloudData(raw: unknown): EarPracticeCloudData | undefined {
   if (!raw || typeof raw !== "object") return undefined;
@@ -43,13 +44,31 @@ export function practiceCloudSignature(value: PracticeCloudData): string {
   return `${text.length}:${(first >>> 0).toString(16)}:${(second >>> 0).toString(16)}`;
 }
 
+function parseSightReadingCloudData(raw: unknown): SightReadingCloudData | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const value: Partial<SightReadingCloudData> = Array.isArray(raw) ? { attempts: raw as SightAttempt[] } : raw && typeof raw === "object" ? raw as Partial<SightReadingCloudData> : {};
+  const attempts = parseSightHistory(JSON.stringify({ version: 1, attempts: Array.isArray(value.attempts) ? value.attempts : [] }));
+  const templates = parseSightTemplates(JSON.stringify(Array.isArray(value.templates) ? value.templates : []));
+  const goal = parseSightGoal(value.goal === undefined ? null : JSON.stringify(value.goal));
+  return { attempts, templates, ...(goal ? { goal } : {}) };
+}
+
+function mergeSightReading(device?: SightReadingCloudData, cloud?: SightReadingCloudData): SightReadingCloudData | undefined {
+  if (!device && !cloud) return undefined;
+  const templates = new Map<string, SightCustomTemplate>();
+  for (const template of [...(cloud?.templates ?? []), ...(device?.templates ?? [])]) templates.set(template.id, template);
+  const attempts = mergeSightAttempts(device?.attempts ?? [], cloud?.attempts ?? []);
+  const goal = device?.goal ?? cloud?.goal;
+  return { attempts, templates: [...templates.values()].slice(-40), ...(goal ? { goal } : {}) };
+}
+
 export function parsePracticeCloudData(raw: unknown): PracticeCloudData {
   if (!raw || typeof raw !== "object") throw new Error("Cloud practice data is missing.");
   const value = raw as Partial<PracticeCloudData>;
   if (value.version !== 1 || !value.progress || !value.trainer) throw new Error("This cloud snapshot has an unsupported format.");
   const earTraining = parseEarPracticeCloudData(value.earTraining);
-  const sightReading = parseSightHistory(JSON.stringify({ version: 1, attempts: Array.isArray(value.sightReading) ? value.sightReading : [] }));
-  return { version: 1, progress: parseProgress(JSON.stringify(value.progress)), trainer: trainerStateForCloud(parseTrainerState(JSON.stringify(value.trainer))), ...(earTraining ? { earTraining } : {}), ...(sightReading.length ? { sightReading } : {}) };
+  const sightReading = parseSightReadingCloudData(value.sightReading);
+  return { version: 1, progress: parseProgress(JSON.stringify(value.progress)), trainer: trainerStateForCloud(parseTrainerState(JSON.stringify(value.trainer))), ...(earTraining ? { earTraining } : {}), ...(sightReading ? { sightReading } : {}) };
 }
 
 export function mergePracticeCloudData(device: PracticeCloudData, cloud: PracticeCloudData): PracticeCloudData {
@@ -59,7 +78,7 @@ export function mergePracticeCloudData(device: PracticeCloudData, cloud: Practic
   for (const item of cloud.trainer.cueSequences ?? []) if (!cueSequences.has(item.id)) cueSequences.set(item.id, item);
   const coachFeedback = new Map([...(cloud.trainer.coachFeedback ?? []), ...(device.trainer.coachFeedback ?? [])].map((item) => [item.id, item]));
   const earTraining = mergeEarPractice(device.earTraining, cloud.earTraining);
-  const sightReading = mergeSightAttempts(device.sightReading ?? [], cloud.sightReading ?? []);
+  const sightReading = mergeSightReading(device.sightReading, cloud.sightReading);
   const bestScores = { ...cloud.progress.bestScores };
   for (const [id, score] of Object.entries(device.progress.bestScores)) bestScores[id] = Math.max(bestScores[id] ?? 0, score);
   return {
@@ -80,6 +99,6 @@ export function mergePracticeCloudData(device: PracticeCloudData, cloud: Practic
       ...(coachFeedback.size ? { coachFeedback: [...coachFeedback.values()].sort((left, right) => left.receivedAt.localeCompare(right.receivedAt)).slice(-100) } : {}),
     },
     ...(earTraining ? { earTraining } : {}),
-    ...(sightReading.length ? { sightReading } : {}),
+    ...(sightReading ? { sightReading } : {}),
   };
 }

@@ -1,6 +1,6 @@
-import type { Instrument } from "./types";
+import type { TrainerVoice } from "./types";
 
-export type TrainerCoachLocation = { bar: number; beat: number; step?: number; voice?: Instrument };
+export type TrainerCoachLocation = { bar: number; beat: number; step?: number; voice?: TrainerVoice };
 export type TrainerCoachComment = { id: string; timeMs: number; note: string; createdAt: string; location?: TrainerCoachLocation };
 export type TrainerClipSettings = { feel?: string; swingRatio?: number; pocketMs?: number; learningMode?: string; source?: string; inputProfile?: string; targetVoice?: string; beatsPerBar?: number };
 export type TrainerDynamicsMarker = { timeMs: number; velocity: number };

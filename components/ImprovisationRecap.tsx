@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type RefObject } from 'react';
-import { improvisationPhraseSettings, isSwing, phraseAdvice, PROMPT_LABELS, REFLECTION_QUESTIONS, type ImprovisationSummary } from '@/lib/improvisation';
+import { improvisationPhraseSettings, isSwing, phraseAdvice, phraseSourceIndex, PROMPT_LABELS, REFLECTION_QUESTIONS, type ImprovisationSummary } from '@/lib/improvisation';
 import { useLocalization } from './LocalizationProvider';
 import styles from './ImprovisationStudio.module.css';
 
@@ -16,6 +16,7 @@ export function ImprovisationRecap({ result, headingRef, onUpdate, onRepeat, onE
     <label className={styles.check}><input type="checkbox" checked={slower} onChange={event => setSlower(event.target.checked)} />{t('Repeat focused phrases at 80% tempo')}</label>
     <div className={styles.results}>{result.phrases.map(phrase => <article className={styles.phrase} key={phrase.phrase}>
       <h3>{phrase.activePlayer ? t('{name} · phrase {phrase}', { name: result.settings.mode === 'ensemble' ? result.settings.ensemblePlayers[phrase.activePlayer - 1]?.name ?? t('Player {number}', { number: phrase.activePlayer }) : phrase.activePlayer === 1 ? result.settings.playerOneName : result.settings.playerTwoName, phrase: formatNumber(phrase.phrase + 1) }) : t('Phrase {phrase}', { phrase: formatNumber(phrase.phrase + 1)})}</h3><p>{t(PROMPT_LABELS[phrase.prompt])} · {(() => { const section = improvisationPhraseSettings(result.settings, phrase.phrase); return `${section.meter} · ${section.bars} ${t('bars')} · ${section.bpm} BPM`; })()}</p>
+      {result.settings.exchangePlan[phraseSourceIndex(result.settings, phrase.phrase)]?.name && <p><strong>{t('Song section')}:</strong> {result.settings.exchangePlan[phraseSourceIndex(result.settings, phrase.phrase)]?.name}</p>}
       <p className={styles.advice}>{t(phraseAdvice(result.settings, phrase, result.input))}</p>
       {result.input === 'unscored' ? <p>{t('Completed · unscored practice')}</p> : <details><summary>{t('Timing and constraint details')}</summary>
         <p>{phrase.timingDistanceMs === null ? t('No timing evidence — try playing a short phrase next time.') : t(isSwing(result.settings) ? 'Mean distance from triplet grid: {distance} ms' : 'Mean distance from sixteenth-note grid: {distance} ms', { distance: formatNumber(phrase.timingDistanceMs) })}</p>

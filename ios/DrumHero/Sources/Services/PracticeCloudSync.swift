@@ -448,8 +448,15 @@ struct NativePracticeCloudSyncView: View {
         if let feedback = remoteTrainer["coachFeedback"] {
             coachFeedbackJSONToApply = mergedArrayJSON(local: portableTrainerCoachFeedbackJSON, remote: feedback, limit: 100)
         }
-        let remoteSight = SightHistory.decodeCloud(state["sightReading"] as? [[String: Any]] ?? [])
+        let sightValue = state["sightReading"]
+        let sightContainer = sightValue as? [String: Any]
+        let remoteSight = SightHistory.decodeCloud((sightValue as? [[String: Any]]) ?? (sightContainer?["attempts"] as? [[String: Any]] ?? []))
         let mergedSight = SightHistory.merge(SightHistory.read(), remoteSight)
+        let remoteTemplates = SightHistory.decodeCloudTemplates(sightContainer?["templates"] as? [[String: Any]] ?? [])
+        var templatesByID: [String: SightCustomTemplate] = [:]
+        for template in remoteTemplates + SightHistory.readTemplates() { templatesByID[template.id] = template }
+        let mergedTemplates = Array(templatesByID.values.sorted { $0.createdAt < $1.createdAt }.suffix(40))
+        let mergedGoal = SightHistory.readGoal() ?? SightHistory.decodeCloudGoal(sightContainer?["goal"])
         let all = (try? modelContext.fetch(FetchDescriptor<PracticeSessionRecord>(sortBy: [SortDescriptor(\.playedAt, order: .reverse)]))) ?? []
         for stale in all.dropFirst(50) { modelContext.delete(stale) }
         let allTrainerRounds = (try? modelContext.fetch(FetchDescriptor<TrainerRoundRecord>(sortBy: [SortDescriptor(\.playedAt, order: .reverse)]))) ?? []
@@ -457,6 +464,8 @@ struct NativePracticeCloudSyncView: View {
         do {
             try modelContext.save()
             try SightHistory.write(mergedSight)
+            try SightHistory.writeTemplates(mergedTemplates)
+            try SightHistory.writeGoal(mergedGoal)
             if let routineJSONToApply { portableTrainerRoutineJSON = routineJSONToApply }
             if let cueSequencesJSONToApply { portableTrainerCueSequencesJSON = cueSequencesJSONToApply }
             if let coachFeedbackJSONToApply { portableTrainerCoachFeedbackJSON = coachFeedbackJSONToApply }
@@ -494,8 +503,17 @@ struct NativePracticeCloudSyncView: View {
             "sessions": Array(mergedSessions), "bestScores": mergedBests, "practiceDates": dates.sorted(),
             "settings": ["sound": true, "preferredBpm": preferredBpm]]
         let cloudTrainer = cloudState?["trainer"] as? [String: Any] ?? [:]
-        let cloudSight = SightHistory.decodeCloud(cloudState?["sightReading"] as? [[String: Any]] ?? [])
+        let sightValue = cloudState?["sightReading"]
+        let sightContainer = sightValue as? [String: Any]
+        let cloudSight = SightHistory.decodeCloud((sightValue as? [[String: Any]]) ?? (sightContainer?["attempts"] as? [[String: Any]] ?? []))
         let mergedSight = SightHistory.merge(SightHistory.read(), cloudSight)
+        let cloudTemplates = SightHistory.decodeCloudTemplates(sightContainer?["templates"] as? [[String: Any]] ?? [])
+        let localTemplates = SightHistory.readTemplates()
+        var templatesByID: [String: SightCustomTemplate] = [:]
+        for template in cloudTemplates + localTemplates { templatesByID[template.id] = template }
+        let mergedTemplates = Array(templatesByID.values.sorted { $0.createdAt < $1.createdAt }.suffix(40))
+        let cloudGoal = SightHistory.decodeCloudGoal(sightContainer?["goal"])
+        let mergedGoal = SightHistory.readGoal() ?? cloudGoal
         var trainerRoundsByID = Dictionary<String, [String: Any]>(uniqueKeysWithValues: (cloudTrainer["rounds"] as? [[String: Any]] ?? []).compactMap { raw -> (String, [String: Any])? in
             guard let item = portableTrainerRound(raw), let id = item["id"] as? String else { return nil }
             return (id, item)
@@ -527,7 +545,9 @@ struct NativePracticeCloudSyncView: View {
         else if let localFeedback = decodeJSONArray(portableTrainerCoachFeedbackJSON) { trainer["coachFeedback"] = localFeedback }
         var output: [String: Any] = ["version": 1, "progress": progress, "trainer": trainer]
         if let earTraining = cloudState?["earTraining"] { output["earTraining"] = earTraining }
-        output["sightReading"] = SightHistory.encodeCloud(mergedSight)
+        var sightReading: [String: Any] = ["attempts": SightHistory.encodeCloud(mergedSight), "templates": SightHistory.encodeCloudTemplates(mergedTemplates)]
+        if let goal = SightHistory.encodeCloudGoal(mergedGoal) { sightReading["goal"] = goal }
+        output["sightReading"] = sightReading
         return output
     }
 

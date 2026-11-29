@@ -1,5 +1,5 @@
 import { classifyOffset, findClosestExpected, stepDurationMs, summarizeHits } from "./scoring";
-import type { Instrument, PracticePattern, RatedHit } from "./types";
+import type { Instrument, PracticePattern, RatedHit, TrainerVoice } from "./types";
 
 export type EarLevel = "pulse" | "rhythm" | "triplet" | "groove";
 export type EarMode = "play" | "identify" | "meter" | "grouping" | "feel" | "feel-detail" | "dictation" | "error" | "voice" | "voice-change" | "rudiment" | "dropout" | "tempo-ramp" | "tempo-transfer" | "tempo-estimate";
@@ -13,16 +13,19 @@ export type EarSkill = "rests" | "offbeats" | "sixteenth-notes" | "triplets" | "
 export type EarAttempt = { instrument: Instrument; atMs: number; velocity?: number };
 export type EarExerciseOptions = { meter?: EarMeter; feel?: EarFeel; bars?: EarPhraseBars; style?: EarGrooveStyle; focus?: EarSkill; complexity?: 1 | 2 | 3; grouping?: number[]; includeChoices?: boolean };
 export type EarComparison = { pattern: PracticePattern; changed: boolean; instrument?: Instrument; fromStep?: number; toStep?: number; changedVoice?: Instrument };
-export type EarExercise = { pattern: PracticePattern; choices: PracticePattern[]; answer: number; meter: EarMeter; feel: EarFeel; bars: EarPhraseBars; style: EarGrooveStyle; focus?: EarSkill; complexity: 1 | 2 | 3; grouping?: number[]; groupingChoices?: number[][]; comparison?: EarComparison; voice?: Instrument; changedVoice?: Instrument; sourceBpm?: number; feelDetail?: EarFeelDetail; feelDetailChoices?: number[]; rudiment?: EarRudiment; rudimentChoices?: EarRudiment[]; lessonId?: string };
+export type EarExercise = { pattern: PracticePattern; choices: PracticePattern[]; answer: number; meter: EarMeter; feel: EarFeel; bars: EarPhraseBars; style: EarGrooveStyle; focus?: EarSkill; complexity: 1 | 2 | 3; grouping?: number[]; choiceMeters?: EarMeter[]; choiceGroupings?: Array<number[] | undefined>; groupingChoices?: number[][]; comparison?: EarComparison; voice?: Instrument; changedVoice?: Instrument; sourceBpm?: number; feelDetail?: EarFeelDetail; feelDetailChoices?: number[]; rudiment?: EarRudiment; rudimentChoices?: EarRudiment[]; lessonId?: string; choiceLabels?: string[]; contrast?: EarConfusion };
 export type EarVoiceStats = { instrument: Instrument; expected: number; matched: number; extra: number; meanOffsetMs: number | null };
 export type EarTimingCell = { beat: number; subdivision: number; expected: number; matched: number; missed: number; extra: number; meanOffsetMs: number | null };
+export type EarBarTiming = { bar: number; expected: number; matched: number; missed: number; extra: number; meanOffsetMs: number | null };
 export type EarAssignment = { id: string; learnerName: string; dueAt: string; assignedAt: string };
 export type EarErrorCell = { instrument: Instrument; step: number; rating: "miss" | "extra" | "early" | "late" };
 export type EarTeacherReportResult = { score: number; playedAt: string; bpm?: number; meter?: EarMeter; mode: EarMode; dynamicsScore?: number | null; challengeIndex?: number; itemName?: string; errorCells?: EarErrorCell[] };
 export type EarTeacherReport = { id: string; assignmentId: string; learnerName: string; packName: string; dueAt: string; submittedAt: string; results: EarTeacherReportResult[] };
-export type EarResult = { id: string; playedAt: string; level: EarLevel; mode: EarMode; score: number; replays: number; assisted: boolean; confidence?: 1 | 2 | 3; skills?: EarSkill[]; meter?: EarMeter; feel?: EarFeel; grouping?: number[]; bars?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; style?: EarGrooveStyle; focus?: EarSkill; complexity?: 1 | 2 | 3; voice?: Instrument; lessonId?: string; bpm?: number; sourceBpm?: number; subdivision?: 4 | 8 | 12 | 16 | 20; input?: "pads" | "microphone" | "midi"; meanOffsetMs?: number | null; timedHits?: number; voiceStats?: EarVoiceStats[]; timingCells?: EarTimingCell[]; errorCells?: EarErrorCell[]; dynamicsScore?: number | null; challengePackId?: string; challengePackIndex?: number; assignmentId?: string; weeklyChallengeId?: string };
+export type EarConfusion = { skill: EarSkill; expected: string; chosen: string };
+export type EarResult = { id: string; playedAt: string; level: EarLevel; mode: EarMode; score: number; replays: number; assisted: boolean; confidence?: 1 | 2 | 3; skills?: EarSkill[]; meter?: EarMeter; feel?: EarFeel; grouping?: number[]; bars?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; style?: EarGrooveStyle; focus?: EarSkill; complexity?: 1 | 2 | 3; voice?: Instrument; lessonId?: string; bpm?: number; sourceBpm?: number; subdivision?: 4 | 8 | 12 | 16 | 20; input?: "pads" | "microphone" | "midi"; meanOffsetMs?: number | null; timedHits?: number; voiceStats?: EarVoiceStats[]; timingCells?: EarTimingCell[]; barTiming?: EarBarTiming[]; confusion?: EarConfusion; errorCells?: EarErrorCell[]; dynamicsScore?: number | null; challengePackId?: string; challengePackIndex?: number; assignmentId?: string; weeklyChallengeId?: string };
 export type EarReviewItem = { skill: EarSkill; dueAt: string; intervalDays: 1 | 2 | 3 | 7 | 14; streak: number; lastScore: number };
-export type EarChallengeItem = { id: string; level: EarLevel; meter: EarMeter; feel: EarFeel; grouping?: number[]; bars: 1 | 2; style: EarGrooveStyle; complexity: 1 | 2 | 3; pattern: PracticePattern };
+export type EarSourceAudioRef = { id: string; name: string };
+export type EarChallengeItem = { id: string; level: EarLevel; meter: EarMeter; feel: EarFeel; grouping?: number[]; bars: 1 | 2; style: EarGrooveStyle; complexity: 1 | 2 | 3; pattern: PracticePattern; sourceAudio?: EarSourceAudioRef };
 export type EarChallengePack = { id: string; name: string; createdAt: string; items: EarChallengeItem[]; assignment?: EarAssignment };
 export type EarChallengePackPayload = { name: string; items: EarChallengeItem[]; assignment?: EarAssignment };
 function isEarVoiceStats(value: unknown): value is EarVoiceStats[] {
@@ -48,6 +51,24 @@ function isEarTimingCells(value: unknown): value is EarTimingCell[] {
       && Number.isInteger(cell.extra) && Number(cell.extra) >= 0 && Number(cell.extra) <= 100
       && (cell.meanOffsetMs === null || typeof cell.meanOffsetMs === "number" && Number.isFinite(cell.meanOffsetMs) && Math.abs(cell.meanOffsetMs) <= 200);
   });
+}
+function isEarBarTiming(value: unknown): value is EarBarTiming[] {
+  return Array.isArray(value) && value.length <= 8 && value.every((entry: unknown, index: number) => {
+    if (!entry || typeof entry !== "object") return false;
+    const bar = entry as Partial<EarBarTiming>;
+    return bar.bar === index + 1 && Number.isInteger(bar.expected) && Number(bar.expected) >= 0 && Number(bar.expected) <= 192
+      && Number.isInteger(bar.matched) && Number(bar.matched) >= 0 && Number(bar.matched) <= Number(bar.expected)
+      && Number.isInteger(bar.missed) && Number(bar.missed) >= 0 && Number(bar.missed) <= Number(bar.expected)
+      && Number.isInteger(bar.extra) && Number(bar.extra) >= 0 && Number(bar.extra) <= 10000
+      && (bar.meanOffsetMs === null || typeof bar.meanOffsetMs === "number" && Number.isFinite(bar.meanOffsetMs) && Math.abs(bar.meanOffsetMs) <= 200);
+  });
+}
+function isEarConfusion(value: unknown): value is EarConfusion {
+  if (!value || typeof value !== "object") return false;
+  const confusion = value as Partial<EarConfusion>;
+  return EAR_SKILLS.includes(confusion.skill as EarSkill)
+    && typeof confusion.expected === "string" && confusion.expected.length > 0 && confusion.expected.length <= 100
+    && typeof confusion.chosen === "string" && confusion.chosen.length > 0 && confusion.chosen.length <= 100;
 }
 function isEarErrorCells(value: unknown): value is EarErrorCell[] {
   const instruments: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
@@ -94,8 +115,9 @@ export const EAR_GROOVE_LESSONS: Array<{ id: string; name: string; concept: stri
 ];
 
 const PACK_INSTRUMENTS: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+function isEarPackInstrument(voice: TrainerVoice): voice is Instrument { return PACK_INSTRUMENTS.some(candidate => candidate === voice); }
 const PACK_LEVELS: EarLevel[] = ["pulse", "rhythm", "triplet", "groove"];
-const PACK_SUBDIVISIONS = [8, 12, 16, 20] as const;
+const PACK_SUBDIVISIONS = Array.from({ length: 60 }, (_, index) => (index + 1) * 4);
 const MAX_CHALLENGE_PACK_BYTES = 256_000;
 const MAX_CHALLENGE_PACK_ITEMS = 12;
 
@@ -109,14 +131,21 @@ function parseChallengeItems(value: unknown): EarChallengeItem[] | null {
     if (!PACK_LEVELS.includes(item.level as EarLevel) || !EAR_METERS.includes(item.meter as EarMeter)
       || !EAR_FEELS.includes(item.feel as EarFeel) || !EAR_GROOVE_STYLES.includes(item.style as EarGrooveStyle)
       || ![1, 2].includes(Number(item.bars)) || ![1, 2, 3].includes(Number(item.complexity))
-      || !pattern || !PACK_SUBDIVISIONS.includes(pattern.subdivision as 8 | 12 | 16 | 20)
+      || !pattern || !PACK_SUBDIVISIONS.includes(pattern.subdivision)
       || !Number.isFinite(pattern.beats) || pattern.beats <= 0 || pattern.beats > 16
       || !Number.isInteger(pattern.beats * pattern.subdivision / 4)
       || !Number.isFinite(pattern.defaultBpm) || pattern.defaultBpm < 40 || pattern.defaultBpm > 200
       || !Array.isArray(pattern.hits) || pattern.hits.length > 96
-      || !pattern.hits.every(hit => !!hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < pattern.beats * pattern.subdivision / 4 && PACK_INSTRUMENTS.includes(hit.instrument)
+      || !pattern.hits.every(hit => !!hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < pattern.beats * pattern.subdivision / 4 && isEarPackInstrument(hit.instrument)
         && (hit.accent === undefined || typeof hit.accent === "boolean")
-        && (hit.velocityTarget === undefined || Number.isFinite(hit.velocityTarget) && hit.velocityTarget >= 1 && hit.velocityTarget <= 127))) return null;
+        && (hit.velocityTarget === undefined || Number.isFinite(hit.velocityTarget) && hit.velocityTarget >= 1 && hit.velocityTarget <= 127)
+        && (hit.sticking === undefined || hit.sticking === "R" || hit.sticking === "L")
+        && (hit.flagCount === undefined || Number.isInteger(hit.flagCount) && hit.flagCount >= 0 && hit.flagCount <= 8)
+        && (hit.articulation === undefined || ["flam", "drag", "buzz"].includes(hit.articulation))
+        && (hit.grace === undefined || hit.grace === true)
+        && (hit.tuplet === undefined || !!hit.tuplet && Number.isInteger(hit.tuplet.actualNotes) && hit.tuplet.actualNotes >= 2 && hit.tuplet.actualNotes <= 32 && Number.isInteger(hit.tuplet.normalNotes) && hit.tuplet.normalNotes >= 1 && hit.tuplet.normalNotes <= 32))) return null;
+    if ((pattern.tupletLabel !== undefined && (typeof pattern.tupletLabel !== "string" || pattern.tupletLabel.length > 16 || !/^\d{1,2}:\d{1,2}$/.test(pattern.tupletLabel)))
+      || (pattern.tupletGroupSteps !== undefined && (!Number.isInteger(pattern.tupletGroupSteps) || pattern.tupletGroupSteps < 1 || pattern.tupletGroupSteps > 60))) return null;
     const [meterNumerator, meterDenominator] = item.meter.split("/").map(Number);
     const beatsInBar = meterNumerator! * 4 / meterDenominator!;
     if (Math.abs(pattern.beats - beatsInBar * Number(item.bars)) > 0.01) return null;
@@ -125,6 +154,10 @@ function parseChallengeItems(value: unknown): EarChallengeItem[] | null {
       && item.grouping.reduce((sum, value) => sum + value, 0) === meterNumerator
       ? item.grouping as number[] : undefined;
     if (item.grouping !== undefined && (!grouping || meterDenominator !== 8)) return null;
+    const sourceAudio = item.sourceAudio && typeof item.sourceAudio.id === "string" && /^ear-audio-[0-9a-f-]{36}$/i.test(item.sourceAudio.id)
+      && typeof item.sourceAudio.name === "string" && item.sourceAudio.name.length <= 120
+      ? { id: item.sourceAudio.id, name: item.sourceAudio.name.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 120) }
+      : undefined;
     items.push({
       id: `challenge-${index + 1}`,
       level: item.level as EarLevel,
@@ -134,16 +167,27 @@ function parseChallengeItems(value: unknown): EarChallengeItem[] | null {
       bars: item.bars as 1 | 2,
       style: item.style as EarGrooveStyle,
       complexity: item.complexity as 1 | 2 | 3,
+      ...(sourceAudio ? { sourceAudio } : {}),
       pattern: {
         id: `challenge-pattern-${index + 1}`,
         name: typeof pattern.name === "string" ? pattern.name.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 80) || `Rhythm ${index + 1}` : `Rhythm ${index + 1}`,
         level: "Beginner",
         description: "A shared rhythm challenge.",
         beats: pattern.beats,
-        subdivision: pattern.subdivision as 8 | 12 | 16 | 20,
+        subdivision: pattern.subdivision,
         defaultBpm: Math.round(pattern.defaultBpm),
         tempoRange: [40, 200],
-        hits: pattern.hits.map(hit => ({ step: hit.step, instrument: hit.instrument, ...(hit.accent ? { accent: true } : {}), ...(Number.isFinite(hit.velocityTarget) ? { velocityTarget: hit.velocityTarget } : {}) })),
+        ...(typeof pattern.tupletLabel === "string" ? { tupletLabel: pattern.tupletLabel } : {}),
+        ...(Number.isInteger(pattern.tupletGroupSteps) ? { tupletGroupSteps: Number(pattern.tupletGroupSteps) } : {}),
+        hits: pattern.hits.map(hit => ({ step: hit.step, instrument: hit.instrument,
+          ...(hit.accent ? { accent: true } : {}),
+          ...(Number.isFinite(hit.velocityTarget) ? { velocityTarget: hit.velocityTarget } : {}),
+          ...(hit.sticking === "R" || hit.sticking === "L" ? { sticking: hit.sticking } : {}),
+          ...(Number.isInteger(hit.flagCount) ? { flagCount: hit.flagCount } : {}),
+          ...(typeof hit.articulation === "string" && ["flam", "drag", "buzz"].includes(hit.articulation) ? { articulation: hit.articulation as "flam" | "drag" | "buzz" } : {}),
+          ...(hit.grace === true ? { grace: true as const } : {}),
+          ...(hit.tuplet && Number.isInteger(hit.tuplet.actualNotes) && Number.isInteger(hit.tuplet.normalNotes) ? { tuplet: { actualNotes: hit.tuplet.actualNotes, normalNotes: hit.tuplet.normalNotes } } : {}),
+        })),
       },
     });
   }
@@ -226,13 +270,13 @@ export function createEarComparison(pattern: PracticePattern, seed: number): Ear
   if (!alternative) return { pattern, changed: false };
   const original = new Set(pattern.hits.map(hit => `${hit.instrument}:${hit.step}`));
   const changed = new Set(alternative.hits.map(hit => `${hit.instrument}:${hit.step}`));
-  const from = pattern.hits.find(hit => !changed.has(`${hit.instrument}:${hit.step}`));
-  const to = alternative.hits.find(hit => !original.has(`${hit.instrument}:${hit.step}`));
+  const from = pattern.hits.find(hit => !changed.has(`${hit.instrument}:${hit.step}`) && isEarPackInstrument(hit.instrument));
+  const to = alternative.hits.find(hit => !original.has(`${hit.instrument}:${hit.step}`) && isEarPackInstrument(hit.instrument));
   return from && to ? { pattern: alternative, changed: true, instrument: from.instrument, fromStep: from.step, toStep: to.step } : { pattern, changed: false };
 }
 
 export function createEarVoiceComparison(pattern: PracticePattern, seed: number): EarComparison {
-  const instruments = [...new Set(pattern.hits.map(hit => hit.instrument))];
+  const instruments = [...new Set(pattern.hits.map(hit => hit.instrument).filter(isEarPackInstrument))];
   if (!instruments.length) return { pattern, changed: false };
   let state = seed >>> 0;
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -516,7 +560,7 @@ export function earBarDurationMs(pattern: PracticePattern, bpm: number) {
 }
 
 /** Swing moves the second eighth-note subdivision later; shuffle fixes the ratio at a broad triplet feel. */
-export function earHitOffsetMs(step: number, bpm: number, subdivision: number, feel: EarFeel, instrument?: Instrument, feelDetail?: EarFeelDetail) {
+export function earHitOffsetMs(step: number, bpm: number, subdivision: number, feel: EarFeel, instrument?: TrainerVoice, feelDetail?: EarFeelDetail) {
   if ((feel === "pushed" || feel === "laid-back") && instrument === "snare") {
     const pocketOffset = feelDetail?.kind === "pocket" ? Math.max(12, Math.min(72, feelDetail.value)) : Math.max(24, Math.min(48, 60_000 / Math.max(1, bpm) * 0.06));
     return feel === "pushed" ? -pocketOffset : pocketOffset;
@@ -660,6 +704,8 @@ export function parseEarHistory(raw: string | null): EarResult[] {
       && (item.timedHits === undefined || Number.isInteger(item.timedHits) && item.timedHits >= 0 && item.timedHits <= 10000)
       && (item.voiceStats === undefined || isEarVoiceStats(item.voiceStats))
       && (item.timingCells === undefined || isEarTimingCells(item.timingCells))
+      && (item.barTiming === undefined || isEarBarTiming(item.barTiming))
+      && (item.confusion === undefined || isEarConfusion(item.confusion))
       && (item.errorCells === undefined || isEarErrorCells(item.errorCells))
       && (item.dynamicsScore === undefined || item.dynamicsScore === null || Number.isFinite(item.dynamicsScore) && item.dynamicsScore >= 0 && item.dynamicsScore <= 100)
       && (item.challengePackId === undefined || typeof item.challengePackId === "string" && item.challengePackId.length <= 80)

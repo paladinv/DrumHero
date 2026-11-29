@@ -1,12 +1,12 @@
-import type { Instrument } from "./types";
+import { TRAINER_VOICES, type TrainerVoice } from "./types";
 
 export type TrainerCueAction = "crash" | "loud" | "soft" | "dropout" | "accent-shift";
-export type TrainerCueInstruction = { beat: number; action: TrainerCueAction; voice?: Instrument };
+export type TrainerCueInstruction = { beat: number; action: TrainerCueAction; voice?: TrainerVoice };
 export type TrainerCueSequence = { name: string; cues: TrainerCueInstruction[] };
 export type SavedTrainerCueSequence = TrainerCueSequence & { id: string };
 
 const actions: TrainerCueAction[] = ["crash", "loud", "soft", "dropout", "accent-shift"];
-const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const voices: readonly TrainerVoice[] = TRAINER_VOICES;
 
 export function normalizeTrainerCueSequence(value: unknown, beatsPerBar = 16): TrainerCueSequence | null {
   if (!value || typeof value !== "object") return null;
@@ -17,7 +17,7 @@ export function normalizeTrainerCueSequence(value: unknown, beatsPerBar = 16): T
     const item = cue as Partial<TrainerCueInstruction>;
     if (!Number.isInteger(item.beat) || item.beat! < 1 || item.beat! > Math.max(1, Math.min(16, beatsPerBar)) || !actions.includes(item.action as TrainerCueAction)) return [];
     const voice = item.action === "dropout" ? item.voice : undefined;
-    if (item.action === "dropout" && !voices.includes(voice as Instrument)) return [];
+    if (item.action === "dropout" && !voices.includes(voice as TrainerVoice)) return [];
     return [{ beat: item.beat!, action: item.action as TrainerCueAction, ...(voice ? { voice } : {}) }];
   });
   if (cues.length !== candidate.cues.length) return null;

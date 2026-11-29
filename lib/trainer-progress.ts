@@ -1,8 +1,8 @@
 import type { TrainerRound } from "@/lib/trainer";
-import type { Instrument, PracticePattern } from "@/lib/types";
+import type { TrainerVoice, PracticePattern } from "@/lib/types";
 
 export type TrainerProgressPoint = { accuracy: number; date: string };
-export type TrainerVoiceProgress = { instrument: Instrument; onTime: number; total: number; accuracy: number; averageOffsetMs: number | null };
+export type TrainerVoiceProgress = { instrument: TrainerVoice; onTime: number; total: number; accuracy: number; averageOffsetMs: number | null };
 export type TrainerTrendPoint = { value: number; date: string };
 export type TrainerTrendMetric = {
   id: "tempo" | "timing" | "dynamics" | "fill-return";
@@ -77,7 +77,7 @@ export function summarizeTrainerProgress(rounds: TrainerRound[], current: Traine
   const signedOffsets = recent.flatMap(offsetsForRound);
   const timingMean = average(signedOffsets) ?? 0;
   const timingDistances = signedOffsets.map(Math.abs);
-  const voiceTotals = new Map<Instrument, { onTime: number; total: number; offsets: number[] }>();
+  const voiceTotals = new Map<TrainerVoice, { onTime: number; total: number; offsets: number[] }>();
   for (const round of [...recent].reverse().slice(0, 8)) for (const hit of round.hits ?? []) {
     if (hit.rating === "extra") continue;
     const item = voiceTotals.get(hit.instrument) ?? { onTime: 0, total: 0, offsets: [] };

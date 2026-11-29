@@ -18,7 +18,7 @@ export type SongBuilderMicrotimingPreset = { id: string; name: string; points: A
 export type SongBuilderPerformancePreset = { id: string; name: string; bpm: number; mix: DrumMixSettings; playDrums: boolean; metronome: boolean; loop: boolean; countInBeats: number; metronomeSubdivision: number; rangeStart: number; rangeEnd: number; fractionalLoop?: boolean; loopStart?: number; loopEnd?: number; backingVolume?: number };
 export type SongBuilderNotationSettings = NotationOptions;
 export type SongBuilderExportPreset = { id: string; name: string; view: "tab" | "staff"; format: "png" | "pdf"; scope: "song" | "section"; paperSize: "letter" | "a4"; orientation: "portrait" | "landscape"; barsPerPage: 4 | 6 | 8; barsPerLine: 1 | 2 | 3 | 4; sectionLineBreaks: boolean; largePrint: boolean; highContrast: boolean };
-export type SongBuilderAudioExportSettings = { sampleRate: 44100 | 48000; bitDepth: 16 | 24; normalize: boolean; targetDbfs: number; stemPrefix: string };
+export type SongBuilderAudioExportSettings = { sampleRate: 44100 | 48000; bitDepth: 16 | 24; normalize: boolean; normalization: "peak" | "loudness"; targetDbfs: number; targetLufs: number; stemPrefix: string; compressedFormat: "auto" | "mp3" | "flac" | "ogg" | "webm" | "m4a"; compressedBitrateKbps: 64 | 96 | 128 | 160 | 192 | 256 | 320 };
 export type SongBuilderSettings = {
   mix: DrumMixSettings;
   midiNotes: Record<SongInstrument, number>;
@@ -31,6 +31,9 @@ export type SongBuilderSettings = {
   practiceTargetBpm: number;
   midiInputId: string;
   midiLatencyMs: number;
+  midiOutputChannel: number;
+  midiChannelMode: "drums" | "separate-voices";
+  sendMidiNotes: boolean;
   midiControlBindings: SongBuilderMidiControlBinding[];
   kitPresets: SongBuilderKitPreset[];
   performancePresets: SongBuilderPerformancePreset[];
@@ -57,6 +60,9 @@ export const DEFAULT_SONG_BUILDER_SETTINGS: SongBuilderSettings = {
   practiceTargetBpm: 160,
   midiInputId: "",
   midiLatencyMs: 0,
+  midiOutputChannel: 10,
+  midiChannelMode: "drums",
+  sendMidiNotes: false,
   midiControlBindings: [],
   kitPresets: [],
   performancePresets: [],
@@ -71,7 +77,7 @@ export const DEFAULT_SONG_BUILDER_SETTINGS: SongBuilderSettings = {
     { id: "mix", label: "Check the kit mix and dynamics", done: false },
     { id: "final-export", label: "Export the final chart or audio", done: false }
   ],
-  audioExport: { sampleRate: 44100, bitDepth: 16, normalize: true, targetDbfs: -1, stemPrefix: "drums" },
+  audioExport: { sampleRate: 44100, bitDepth: 16, normalize: true, normalization: "peak", targetDbfs: -1, targetLufs: -14, stemPrefix: "drums", compressedFormat: "auto", compressedBitrateKbps: 192 },
   midiSeparateTracks: true,
   notation: { barsPerPage: 6, barsPerLine: 2, sectionLineBreaks: false, pageBreakBeforeSections: [], cymbalNoteheads: "cross", showSticking: true, showArticulationMarks: true, staffPositions: { kick: 3, snare: -1, rimshot: -1, tom: -2, hihat: -5, openhat: -5, ride: -4, crash: -6, cowbell: -3, shaker: -7, tambourine: -6, custom1: 0, custom2: 1, custom3: -1, custom4: 2, custom5: 0, custom6: 1, custom7: -1, custom8: 2 }, beamGrouping: "auto" }
 };
@@ -154,6 +160,9 @@ export function normalizeSongBuilderSettings(input: unknown): SongBuilderSetting
     practiceTargetBpm: Math.round(boundedNumber(value.practiceTargetBpm, 160, 40, 200)),
     midiInputId: typeof value.midiInputId === "string" ? value.midiInputId.slice(0, 200) : "",
     midiLatencyMs: Math.round(boundedNumber(value.midiLatencyMs, 0, -250, 500)),
+    midiOutputChannel: Math.round(boundedNumber(value.midiOutputChannel, 10, 1, 16)),
+    midiChannelMode: value.midiChannelMode === "separate-voices" ? "separate-voices" : "drums",
+    sendMidiNotes: value.sendMidiNotes === true,
     midiControlBindings,
     kitPresets,
     performancePresets,
@@ -161,7 +170,7 @@ export function normalizeSongBuilderSettings(input: unknown): SongBuilderSetting
     midiMapPresets,
     microtimingPresets,
     projectChecklist,
-    audioExport: { sampleRate: rawAudioExport.sampleRate === 48000 ? 48000 : 44100, bitDepth: rawAudioExport.bitDepth === 24 ? 24 : 16, normalize: rawAudioExport.normalize !== false, targetDbfs: boundedNumber(rawAudioExport.targetDbfs, -1, -12, -0.1), stemPrefix: typeof rawAudioExport.stemPrefix === "string" ? rawAudioExport.stemPrefix.trim().replace(/[^a-z0-9_-]+/gi,"-").slice(0,40) || "drums" : "drums" },
+    audioExport: { sampleRate: rawAudioExport.sampleRate === 48000 ? 48000 : 44100, bitDepth: rawAudioExport.bitDepth === 24 ? 24 : 16, normalize: rawAudioExport.normalize !== false, normalization: rawAudioExport.normalization === "loudness" ? "loudness" : "peak", targetDbfs: boundedNumber(rawAudioExport.targetDbfs, -1, -12, -0.1), targetLufs: boundedNumber(rawAudioExport.targetLufs, -14, -24, -8), stemPrefix: typeof rawAudioExport.stemPrefix === "string" ? rawAudioExport.stemPrefix.trim().replace(/[^a-z0-9_-]+/gi,"-").slice(0,40) || "drums" : "drums", compressedFormat: (["auto", "mp3", "flac", "ogg", "webm", "m4a"].includes(rawAudioExport.compressedFormat ?? "") ? rawAudioExport.compressedFormat : "auto") as SongBuilderAudioExportSettings["compressedFormat"], compressedBitrateKbps: ([64, 96, 128, 160, 192, 256, 320].includes(rawAudioExport.compressedBitrateKbps ?? 0) ? rawAudioExport.compressedBitrateKbps : 192) as SongBuilderAudioExportSettings["compressedBitrateKbps"] },
     midiSeparateTracks: value.midiSeparateTracks !== false,
     notation: {
       paperSize: rawNotation.paperSize === 'a4' ? 'a4' : 'letter',

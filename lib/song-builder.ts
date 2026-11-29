@@ -35,7 +35,8 @@ export type ArrangementBar = {
   dynamics?: string;
   meter: string;
   bpm: number;
-  subdivision: DrumPart["subdivision"];
+  subdivision: number;
+  beatRhythmGrid?: Array<8 | 12 | 16>;
   partBeats: number;
   beats: number;
   measureBeats: number;
@@ -112,18 +113,40 @@ export function meterBeats(meter: string, durationHint = 4) {
   }, candidates[0]);
 }
 
+/** Quarter-note beat lengths for the groups within a meter, including explicit additive groupings. */
+export function meterGroupQuarterBeats(meter: string) {
+  const signature = meter.match(/(\d+)\s*\/\s*(\d+)/);
+  const rawNumerator = Number(signature?.[1] ?? 4), rawDenominator = Number(signature?.[2] ?? 4);
+  const validSignature = Number.isInteger(rawNumerator) && rawNumerator >= 1 && rawNumerator <= 32 && [2,4,8,16].includes(rawDenominator);
+  const numerator = validSignature ? rawNumerator : 4, denominator = validSignature ? rawDenominator : 4;
+  const explicit = meter.match(/\(([^)]+)\)/)?.[1]?.match(/\d+/g)?.map(Number);
+  const explicitIsValid = !!explicit?.length && explicit.every(value => value > 0) && explicit.reduce((sum, value) => sum + value, 0) === numerator;
+  const units = explicitIsValid ? explicit! : denominator === 8 && numerator >= 6 && numerator % 3 === 0
+    ? Array(numerator / 3).fill(3) as number[]
+    : denominator === 8 && numerator === 7 ? [2, 2, 3]
+    : denominator === 8 && numerator === 5 ? [3, 2]
+    : Array(numerator).fill(1) as number[];
+  return units.map(value => value * 4 / denominator);
+}
+export function meterQuarterScale(meter: string, durationHint = 4) {
+  const signature = meter.match(/(\d+)\s*\/\s*(\d+)/);
+  const numerator = Number(signature?.[1] ?? 4), denominator = Number(signature?.[2] ?? 4);
+  if(!Number.isInteger(numerator)||numerator<1||numerator>32||![2,4,8,16].includes(denominator))return 1;
+  return denominator === 8 && numerator >= 6 && numerator % 3 === 0 && Math.abs(meterBeats(meter,durationHint)-numerator/3)<0.001 ? 1.5 : 1;
+}
+export function meterGroupBeatLengths(meter: string, durationHint = 4) {
+  const scale = meterQuarterScale(meter,durationHint);
+  return meterGroupQuarterBeats(meter).map(length => length / scale);
+}
+
 export function gridBeatLabel(meter: string, subdivision: number, step: number, measureSteps: number) {
   const localStep = step % Math.max(1, measureSteps);
-  const signature = meter.match(/(\d+)\s*\/\s*(\d+)/);
-  const denominator = Number(signature?.[2] ?? 4);
-  const groupMatch = meter.match(/\(([^)]+)\)/);
-  const groups = groupMatch?.[1]?.match(/\d+/g)?.map(Number).filter((group) => group > 0) ?? [];
-  const stepsPerDenominatorUnit = subdivision / denominator;
-  if (groups.length && Number.isInteger(stepsPerDenominatorUnit)) {
+  const groups = meterGroupBeatLengths(meter,measureSteps*4/subdivision);
+  if (groups.length) {
     let offset = 0;
     for (let index = 0; index < groups.length; index += 1) {
       if (Math.abs(localStep - offset) < 0.001) return String(index + 1);
-      offset += (groups[index] ?? 0) * stepsPerDenominatorUnit;
+      offset += (groups[index] ?? 0) * subdivision / 4;
     }
     return "";
   }
@@ -132,17 +155,17 @@ export function gridBeatLabel(meter: string, subdivision: number, step: number, 
 }
 
 export function grooveToPart(groove: Groove, bpm: number): DrumPart {
-
+  const subdivision = [4,8,12,16,20,24,28,32].includes(groove.subdivision) ? groove.subdivision as DrumPart["subdivision"] : 16;
   return {
     id: crypto.randomUUID(),
     name: groove.name,
     bpm: Math.max(40, Math.min(200, bpm)),
     beats: groove.beats,
-    subdivision: groove.subdivision,
+    subdivision,
     meter: cleanMeterLabel(groove.meter ?? "4/4"),
     sourceId: groove.id,
     notes: groove.description,
-    hits: (groove.songPattern?.hits ?? groove.hits).map((hit) => ({ ...hit }))
+    hits: (groove.songPattern?.hits ?? groove.hits).map((hit) => ({ ...hit, step: Math.max(0, Math.round(hit.step * subdivision / groove.subdivision)) }))
   };
 }
 

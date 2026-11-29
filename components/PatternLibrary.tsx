@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CUSTOM_GROOVES_EVENT, createCustomGrooveId, parseCustomGrooves, readCustomGrooves, writeCustomGrooves } from "@/lib/custom-grooves";
 import { canUseFillPractice, compatibleFillPatterns, createGrooveFillTransition } from "@/lib/fill-practice";
-import type { Groove, Instrument, PatternHit, Rudiment } from "@/lib/types";
+import type { Groove, Instrument, PatternHit, Rudiment, TrainerVoice } from "@/lib/types";
 import { localizedPattern } from "@/lib/teaching-pattern-display";
 import { useLocalization } from "./LocalizationProvider";
 
 const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
-const voiceLabel: Record<Instrument, string> = { kick: "K", snare: "S", hihat: "H", tom: "T", crash: "C" };
+const voiceLabel: Record<TrainerVoice, string> = { kick: "K", snare: "S", hihat: "H", openhat: "OH", ride: "R", rimshot: "RS", tomHigh: "TH", tom: "T", tomLow: "TL", crash: "C", cowbell: "CB", shaker: "Sh", tambourine: "Tb" };
 
 export function PatternLibrary({ items, kind }: { items: Array<Groove | Rudiment>; kind: "groove" | "rudiment" }) {
   const { locale, t } = useLocalization();

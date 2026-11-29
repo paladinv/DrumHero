@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { changeTrainerTake, type SavedTrainerTake } from "@/lib/trainer-take-library";
 import { parseCoachFeedback, parseCoachTakePackage, trainerCoachLocation, TRAINER_COACH_MAX_BYTES, type CoachComment, type CoachFeedback, type CoachTakePackage } from "@/lib/trainer-coach-review";
-import type { Instrument } from "@/lib/types";
+import type { TrainerVoice } from "@/lib/types";
 import { TrainerNotationView } from "./TrainerNotationView";
 
 type ReviewPackage = Omit<CoachTakePackage, "audioBase64"> & { blob: Blob };
@@ -16,7 +16,7 @@ export function TrainerCoachReview({ takes, onFeedbackApplied }: { takes: SavedT
   const [audioUrl, setAudioUrl] = useState("");
   const [playheadMs, setPlayheadMs] = useState(0);
   const [note, setNote] = useState("");
-  const [noteVoice, setNoteVoice] = useState<Instrument | "">("");
+  const [noteVoice, setNoteVoice] = useState<TrainerVoice | "">("");
   const [comments, setComments] = useState<CoachComment[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -101,7 +101,7 @@ export function TrainerCoachReview({ takes, onFeedbackApplied }: { takes: SavedT
         {visibleMarkers.map((marker, index) => <span key={`${marker.kind}-${index}`} title={`${marker.kind} at ${(marker.timeMs / 1000).toFixed(2)} seconds`} aria-label={`${marker.kind} at ${(marker.timeMs / 1000).toFixed(2)} seconds`} className={marker.kind === "Target" ? "is-target" : "is-played"} style={{ left: `${Math.max(0, Math.min(100, marker.timeMs / markerDurationMs * 100))}%` }} />)}
       </div>
       <div className="trainer-coach-position"><strong>Current score position</strong><span>{location ? `Bar ${location.bar} · beat ${location.beat}${location.voice ? ` · ${location.voice}` : ""}` : "Position unavailable"}</span></div>
-      {review.pattern && <label>Voice focus<select value={noteVoice} onChange={event => setNoteVoice(event.target.value as Instrument | "")}><option value="">All voices</option>{[...new Set(review.pattern.hits.map(hit => hit.instrument))].map(voice => <option key={voice} value={voice}>{voice}</option>)}</select></label>}
+      {review.pattern && <label>Voice focus<select value={noteVoice} onChange={event => setNoteVoice(event.target.value as TrainerVoice | "")}><option value="">All voices</option>{[...new Set(review.pattern.hits.map(hit => hit.instrument))].map(voice => <option key={voice} value={voice}>{voice}</option>)}</select></label>}
       <label>Feedback at { (playheadMs / 1000).toFixed(1) } s<textarea rows={2} maxLength={600} value={note} onChange={event => setNote(event.target.value)} placeholder="Add one clear observation or next step." /></label>
       <button type="button" disabled={!note.trim() || comments.length >= 100} onClick={addComment}>Add comment at current audio time and score position</button>
       {comments.length > 0 && <ol>{comments.map(comment => <li key={comment.id}><strong>{(comment.timeMs / 1000).toFixed(1)} s{comment.location ? ` · bar ${comment.location.bar}, beat ${comment.location.beat}${comment.location.voice ? ` · ${comment.location.voice}` : ""}` : ""}</strong> · {comment.note} <button type="button" onClick={() => setComments(items => items.filter(item => item.id !== comment.id))}>Remove</button></li>)}</ol>}

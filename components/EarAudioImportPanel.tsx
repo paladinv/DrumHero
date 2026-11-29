@@ -3,13 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { TrainerNotationView } from "@/components/TrainerNotationView";
 import { EAR_METERS, earMeterGroupings, type EarChallengeItem, type EarMeter } from "@/lib/ear-training";
+import { deleteEarSourceAudio, storeEarSourceAudio } from "@/lib/ear-source-audio";
 import type { Instrument, PracticePattern } from "@/lib/types";
 import { useLocalization } from "@/components/LocalizationProvider";
 import styles from "@/components/RhythmEarTraining.module.css";
 
 type Candidate = { pattern: PracticePattern; meter: EarMeter; bars: 1 | 2; grouping?: number[] };
 type ClipEstimate = { bpm: number; tempoConfidence: number; meter: EarMeter | null; meterConfidence: number };
-type AudioOnset = { id: string; timeMs: number };
+type AudioOnset = { id: string; timeMs: number; instrument: Instrument; suggestedInstrument: Instrument; confidence: number; manual?: boolean };
 const VOICES: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
 
 function detectTransients(samples: Float32Array, sampleRate: number) {
@@ -37,6 +38,29 @@ function detectTransients(samples: Float32Array, sampleRate: number) {
     hits.push(timeMs);
   }
   return hits;
+}
+
+function suggestDrumVoice(samples: Float32Array, sampleRate: number, timeMs: number): { instrument: Instrument; confidence: number } {
+  const start = Math.max(0, Math.floor(timeMs * sampleRate / 1000));
+  const end = Math.min(samples.length, start + Math.floor(sampleRate * 0.09));
+  const lowAlpha = 1 - Math.exp(-2 * Math.PI * 180 / sampleRate);
+  const highAlpha = 1 - Math.exp(-2 * Math.PI * 3200 / sampleRate);
+  let lowState = 0, highState = 0, lowPower = 0, highPower = 0, totalPower = 0;
+  for (let index = start; index < end; index += 1) {
+    const sample = samples[index]!;
+    lowState += lowAlpha * (sample - lowState);
+    highState += highAlpha * (sample - highState);
+    const high = sample - highState;
+    lowPower += lowState * lowState;
+    highPower += high * high;
+    totalPower += sample * sample;
+  }
+  if (totalPower <= 1e-8) return { instrument: "snare", confidence: 0.2 };
+  const lowRatio = lowPower / totalPower;
+  const highRatio = highPower / totalPower;
+  if (lowRatio >= 0.48) return { instrument: lowRatio >= 0.68 ? "kick" : "tom", confidence: Math.min(0.88, 0.42 + Math.abs(lowRatio - 0.48) * 1.2) };
+  if (highRatio >= 0.62) return { instrument: "hihat", confidence: Math.min(0.88, 0.42 + (highRatio - 0.62) * 1.2) };
+  return { instrument: "snare", confidence: Math.min(0.78, 0.42 + Math.max(0, 0.48 - lowRatio - highRatio) * 0.35) };
 }
 
 function estimateTempoAndMeter(onsets: number[]): ClipEstimate {
@@ -83,13 +107,14 @@ function confidenceLabel(confidence: number) {
   return confidence >= 0.65 ? "high confidence" : confidence >= 0.4 ? "medium confidence" : "low confidence";
 }
 
-export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; onSave: (item: EarChallengeItem) => void }) {
+export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; onSave: (item: EarChallengeItem) => void | boolean | Promise<void | boolean> }) {
   const { t } = useLocalization();
   const [bpm, setBpm] = useState(80);
   const [meter, setMeter] = useState<EarMeter>("4/4");
   const [bars, setBars] = useState<1 | 2>(1);
   const [subdivision, setSubdivision] = useState<8 | 12 | 16 | 20>(16);
   const [voice, setVoice] = useState<Instrument>("snare");
+  const [bulkVoice, setBulkVoice] = useState<Instrument | "suggested" | "mixed">("suggested");
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [audioUrl, setAudioUrl] = useState("");
   const [audioOnsets, setAudioOnsets] = useState<AudioOnset[]>([]);
@@ -101,6 +126,8 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [error, setError] = useState("");
   const [sourceName, setSourceName] = useState("");
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [saving, setSaving] = useState(false);
   const [estimate, setEstimate] = useState<ClipEstimate | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const recordingStream = useRef<MediaStream | null>(null);
@@ -120,20 +147,23 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
     };
   }, []);
 
-  function makeCandidate(onsets: number[], name: string, targetBpm: number, targetMeter: EarMeter, targetBars: 1 | 2, targetSubdivision: 8 | 12 | 16 | 20, targetVoice: Instrument) {
+  function makeCandidate(onsets: AudioOnset[], name: string, targetBpm: number, targetMeter: EarMeter, targetBars: 1 | 2, targetSubdivision: 8 | 12 | 16 | 20) {
     const [numerator, denominator] = targetMeter.split("/").map(Number);
     const beatsPerBar = numerator! * 4 / denominator!;
     const stepMs = 60_000 / targetBpm * 4 / targetSubdivision;
     const durationMs = beatsPerBar * targetBars * 60_000 / targetBpm;
-    const anchor = onsets[0] ?? 0;
-    const hitsByStep = new Map<number, number>();
+    const anchor = onsets[0]?.timeMs ?? 0;
+    const hitsByStep = new Map<string, { step: number; instrument: Instrument; count: number }>();
     for (const onset of onsets) {
-      const elapsed = onset - anchor;
+      const elapsed = onset.timeMs - anchor;
       if (elapsed < -stepMs / 2 || elapsed >= durationMs) continue;
       const step = Math.max(0, Math.min(Math.ceil(beatsPerBar * targetBars * targetSubdivision / 4) - 1, Math.round(elapsed / stepMs)));
-      hitsByStep.set(step, (hitsByStep.get(step) ?? 0) + 1);
+      const key = `${onset.instrument}:${step}`;
+      const hit = hitsByStep.get(key) ?? { step, instrument: onset.instrument, count: 0 };
+      hit.count += 1;
+      hitsByStep.set(key, hit);
     }
-    const hits = [...hitsByStep].map(([step, count]) => ({ step, instrument: targetVoice, ...(count > 1 ? { accent: true } : {}) }));
+    const hits = [...hitsByStep.values()].map(({ step, instrument, count }) => ({ step, instrument, ...(count > 1 ? { accent: true } : {}) }));
     if (!hits.length) { setCandidate(null); setError("No onsets fell within the selected tempo and bar range."); return; }
     const pattern: PracticePattern = { id: `ear-audio-${crypto.randomUUID()}`, name: name.replace(/\.[^.]+$/, "").slice(0, 70) || "Imported audio rhythm", level: "Intermediate", description: "Transient-detected rhythm from a local audio clip.", subdivision: targetSubdivision, beats: beatsPerBar * targetBars, defaultBpm: targetBpm, tempoRange: [40, 200], hits };
     setCandidate({ pattern, meter: targetMeter, bars: targetBars, grouping: earMeterGroupings(targetMeter)[0] });
@@ -142,7 +172,7 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
 
   const readAudio = async (file?: File) => {
     if (!file) return;
-    setCandidate(null); setError(""); setSourceName(""); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
+    setCandidate(null); setError(""); setSourceName(""); setSourceFile(file); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
     if (file.size > 24 * 1024 * 1024) { setError("Choose an audio clip smaller than 24 MB."); return; }
     if (!file.type.startsWith("audio/") && !/\.(wav|mp3|m4a|aac|ogg|webm|flac)$/i.test(file.name)) { setError("Choose a supported audio file such as WAV, MP3, M4A, OGG, or WebM."); return; }
     if (!window.AudioContext) { setError("Audio analysis is not available in this browser."); return; }
@@ -156,8 +186,8 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
         const samples = decoded.getChannelData(channel);
         for (let index = 0; index < samples.length; index += 1) mono[index] += samples[index]! / decoded.numberOfChannels;
       }
-      const onsets = detectTransients(mono, decoded.sampleRate);
-      if (onsets.length < 2) throw new Error("Fewer than two clear onsets were found. Try a louder, cleaner drum clip.");
+      const transientTimes = detectTransients(mono, decoded.sampleRate);
+      if (transientTimes.length < 2) throw new Error("Fewer than two clear onsets were found. Try a louder, cleaner drum clip.");
       let peak = 0.001;
       for (const sample of mono) peak = Math.max(peak, Math.abs(sample));
       const bucketCount = 240;
@@ -168,17 +198,20 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
         for (let index = start; index < Math.min(end, mono.length); index += 1) bucketPeak = Math.max(bucketPeak, Math.abs(mono[index]!));
         return bucketPeak / peak;
       });
-      const detected = estimateTempoAndMeter(onsets);
+      const detected = estimateTempoAndMeter(transientTimes);
       const detectedMeter = detected.meter ?? meter;
-      const onsetMarkers = onsets.map(timeMs => ({ id: crypto.randomUUID(), timeMs }));
+      const onsetMarkers = transientTimes.map(timeMs => {
+        const suggestion = suggestDrumVoice(mono, decoded.sampleRate, timeMs);
+        return { id: crypto.randomUUID(), timeMs, ...suggestion, suggestedInstrument: suggestion.instrument };
+      });
       setAudioOnsets(onsetMarkers); setWaveform(envelope); setClipDurationMs(decoded.duration * 1000);
       setEstimate(detected);
       setSourceName(file.name);
       setAudioUrl(URL.createObjectURL(file));
-      const detectedVoice: Instrument = "snare";
-      setVoice(detectedVoice);
+      setVoice("snare");
+      setBulkVoice("suggested");
       setBpm(detected.bpm); setMeter(detectedMeter);
-      makeCandidate(onsets, file.name, detected.bpm, detectedMeter, bars, subdivision, detectedVoice);
+      makeCandidate(onsetMarkers, file.name, detected.bpm, detectedMeter, bars, subdivision);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "This audio clip could not be analyzed.");
     } finally {
@@ -186,17 +219,33 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
     }
   };
 
-  const updateSettings = (patch: Partial<{ bpm: number; meter: EarMeter; bars: 1 | 2; subdivision: 8 | 12 | 16 | 20; voice: Instrument }>) => {
-    const next = { bpm, meter, bars, subdivision, voice, ...patch };
-    setBpm(next.bpm); setMeter(next.meter); setBars(next.bars); setSubdivision(next.subdivision); setVoice(next.voice);
-    if (candidate && audioOnsets.length) makeCandidate(audioOnsets.map(onset => onset.timeMs), sourceName, next.bpm, next.meter, next.bars, next.subdivision, next.voice);
+  const updateSettings = (patch: Partial<{ bpm: number; meter: EarMeter; bars: 1 | 2; subdivision: 8 | 12 | 16 | 20 }>) => {
+    const next = { bpm, meter, bars, subdivision, ...patch };
+    setBpm(next.bpm); setMeter(next.meter); setBars(next.bars); setSubdivision(next.subdivision);
+    if (audioOnsets.length) makeCandidate(audioOnsets, sourceName, next.bpm, next.meter, next.bars, next.subdivision);
+  };
+
+  const setAllVoices = (nextVoice: Instrument | "suggested") => {
+    setBulkVoice(nextVoice);
+    const nextOnsets = audioOnsets.map(onset => nextVoice === "suggested"
+      ? { ...onset, instrument: onset.suggestedInstrument, manual: false }
+      : { ...onset, instrument: nextVoice, confidence: 1, manual: true });
+    setAudioOnsets(nextOnsets);
+    if (nextOnsets.length) makeCandidate(nextOnsets, sourceName, bpm, meter, bars, subdivision);
   };
 
   const moveOnset = (id: string, timeMs: number) => {
     if (disabled) return;
     const next = audioOnsets.map(onset => onset.id === id ? { ...onset, timeMs: Math.max(0, Math.min(clipDurationMs, timeMs)) } : onset).sort((a, b) => a.timeMs - b.timeMs);
     setAudioOnsets(next);
-    if (candidate && next.length) makeCandidate(next.map(onset => onset.timeMs), sourceName, bpm, meter, bars, subdivision, voice);
+    if (next.length) makeCandidate(next, sourceName, bpm, meter, bars, subdivision);
+  };
+
+  const setOnsetVoice = (id: string, instrument: Instrument) => {
+    const next = audioOnsets.map(onset => onset.id === id ? { ...onset, instrument, confidence: 1, manual: true as const } : onset);
+    setBulkVoice("mixed");
+    setAudioOnsets(next);
+    if (next.length) makeCandidate(next, sourceName, bpm, meter, bars, subdivision);
   };
 
   const stopRecording = () => {
@@ -215,7 +264,7 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mounted.current) { stream.getTracks().forEach(track => track.stop()); return; }
       recordingStream.current = stream;
-      setCandidate(null); setSourceName(""); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
+      setCandidate(null); setSourceName(""); setSourceFile(null); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
       const mimeType = typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : undefined;
       const activeRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       const chunks: BlobPart[] = [];
@@ -252,6 +301,28 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
     });
   };
 
+  const saveCandidate = async () => {
+    if (!candidate || saving) return;
+    setSaving(true);
+    let sourceAudio: EarChallengeItem["sourceAudio"];
+    if (sourceFile) {
+      try { sourceAudio = await storeEarSourceAudio(sourceFile); }
+      catch { setError("The notation was saved without its source clip because local audio storage was unavailable."); }
+    }
+    try {
+      const saved = await onSave({ id: crypto.randomUUID(), level: "groove", meter: candidate.meter, feel: "straight", ...(candidate.grouping ? { grouping: candidate.grouping } : {}), bars: candidate.bars, style: "free", complexity: 2, pattern: candidate.pattern, ...(sourceAudio ? { sourceAudio } : {}) });
+      if (saved === false) {
+        if (sourceAudio) await deleteEarSourceAudio(sourceAudio.id).catch(() => undefined);
+        setError("This rhythm was not added to the challenge pack. Resolve the pack limit message and try again.");
+      }
+    } catch {
+      if (sourceAudio) await deleteEarSourceAudio(sourceAudio.id).catch(() => undefined);
+      setError("The notation could not be added to this challenge pack.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return <section className={`card ${styles.builder}`} aria-label={t("Import a rhythm from an audio clip")}>
     <span className="eyebrow">{t("Local audio analysis")}</span><h3>{t("Turn an audio clip into a rhythm")}</h3>
     <p>{t("Upload a short local clip or record directly from your microphone. The browser finds likely drum transients, lets you adjust them against the waveform, then snaps them to a musical grid for notation review.")}</p>
@@ -261,17 +332,20 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
     {waveform.length > 0 && clipDurationMs > 0 ? <section className={styles.waveformEditor} aria-label={t("Audio waveform and onset correction")}><strong>{t("Correct detected onsets")}</strong><p>{t("Drag an onset marker to the sound, or focus it and use the arrow keys. The notation preview updates as you adjust the waveform.")}</p><svg viewBox="0 0 1000 140" role="group" aria-label={t("Waveform with draggable detected onset markers")} onPointerMove={event => { if (!draggingOnsetId || disabled) return; const bounds = event.currentTarget.getBoundingClientRect(); const position = Math.max(0, Math.min(1, (event.clientX - bounds.left) / Math.max(1, bounds.width))); moveOnset(draggingOnsetId, position * clipDurationMs); }} onPointerUp={() => setDraggingOnsetId(null)} onPointerCancel={() => setDraggingOnsetId(null)}>
       <line x1="0" x2="1000" y1="70" y2="70" className={styles.waveformCenter} />
       {waveform.map((amplitude, index) => { const x = index * 1000 / waveform.length; const height = Math.max(2, amplitude * 62); return <rect key={index} x={x} y={70 - height / 2} width={Math.max(1, 1000 / waveform.length - 1)} height={height} rx="1" className={styles.waveformBar} />; })}
-      {audioOnsets.map((onset, index) => <circle key={onset.id} cx={onset.timeMs / clipDurationMs * 1000} cy="70" r={draggingOnsetId === onset.id ? 9 : 7} className={styles.onsetMarker} role="slider" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-orientation="horizontal" aria-label={t("Onset {number} at {time} seconds", { number: index + 1, time: (onset.timeMs / 1000).toFixed(2) })} aria-valuemin={0} aria-valuemax={Math.round(clipDurationMs)} aria-valuenow={Math.round(onset.timeMs)} aria-valuetext={`${(onset.timeMs / 1000).toFixed(2)} seconds`} onPointerDown={event => { if (disabled) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setDraggingOnsetId(onset.id); }} onKeyDown={event => { if (disabled) return; const amount = event.shiftKey ? 50 : 10; if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); moveOnset(onset.id, onset.timeMs + (event.key === "ArrowRight" ? amount : -amount)); } }} />)}
-      </svg><small>{audioOnsets.length} {t("onsets detected")} · {t("Clip length")}: {(clipDurationMs / 1000).toFixed(1)}s</small></section> : null}
+      {audioOnsets.map((onset, index) => <circle key={onset.id} cx={onset.timeMs / clipDurationMs * 1000} cy="70" r={draggingOnsetId === onset.id ? 9 : 7} className={styles.onsetMarker} role="slider" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-orientation="horizontal" aria-label={t("Onset {number}, voice {voice}, at {time} seconds", { number: index + 1, voice: t(onset.instrument), time: (onset.timeMs / 1000).toFixed(2) })} aria-valuemin={0} aria-valuemax={Math.round(clipDurationMs)} aria-valuenow={Math.round(onset.timeMs)} aria-valuetext={`${(onset.timeMs / 1000).toFixed(2)} seconds`} onPointerDown={event => { if (disabled) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setDraggingOnsetId(onset.id); }} onKeyDown={event => { if (disabled) return; const amount = event.shiftKey ? 50 : 10; if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); moveOnset(onset.id, onset.timeMs + (event.key === "ArrowRight" ? amount : -amount)); } }} />)}
+      </svg><small>{audioOnsets.length} {t("onsets detected")} · {t("Clip length")}: {(clipDurationMs / 1000).toFixed(1)}s · {t("Voice suggestions are estimates; review each hit.")}</small>
+      <details className={styles.onsetMapping}><summary>{t("Review suggested drum voices")}</summary><ul>{audioOnsets.map((onset, index) => <li key={onset.id}><span>{t("Onset {number}", { number: index + 1 })} · {(onset.timeMs / 1000).toFixed(2)}s · {t(onset.manual ? "Manually assigned" : onset.confidence >= 0.65 ? "Higher confidence" : "Check suggestion")}</span><label><span className="visually-hidden">{t("Drum voice for onset {number}", { number: index + 1 })}</span><select value={onset.instrument} disabled={disabled} onChange={event => setOnsetVoice(onset.id, event.target.value as Instrument)}>{VOICES.map(value => <option key={value} value={value}>{t(value)}</option>)}</select></label></li>)}</ul></details>
+    </section> : null}
     {estimate ? <div className={styles.settingNote}><strong>{t("Automatic clip estimate")}</strong><span>{t("Tempo: {bpm} BPM · {confidence}", { bpm: estimate.bpm, confidence: t(confidenceLabel(estimate.tempoConfidence)) })}<br />{estimate.meter ? t("Meter: {meter} · {confidence}", { meter: t(estimate.meter), confidence: t(confidenceLabel(estimate.meterConfidence)) }) : t("Meter: no clear repeating bar detected. Choose the meter manually.")}</span><button type="button" className="button-secondary" disabled={disabled} onClick={() => updateSettings({ bpm: estimate.bpm, ...(estimate.meter ? { meter: estimate.meter } : {}) })}>{t("Use detected tempo and meter")}</button><small>{t("These are starting estimates. Review the notation and adjust the tempo or meter if needed.")}</small></div> : null}
     <div className={styles.builderControls}>
       <label>{t("Tempo")} · {bpm} BPM<input type="range" min={40} max={200} step={1} value={bpm} disabled={disabled || recording} onChange={event => updateSettings({ bpm: Number(event.target.value) })} /></label>
       <label>{t("Meter")}<select value={meter} disabled={disabled || recording} onChange={event => updateSettings({ meter: event.target.value as EarMeter })}>{EAR_METERS.map(value => <option value={value} key={value}>{t(value)}</option>)}</select></label>
       <label>{t("Bars to import")}<select value={bars} disabled={disabled || recording} onChange={event => updateSettings({ bars: Number(event.target.value) as 1 | 2 })}><option value={1}>{t("1 bar")}</option><option value={2}>{t("2 bars")}</option></select></label>
       <label>{t("Grid spacing")}<select value={subdivision} disabled={disabled || recording} onChange={event => updateSettings({ subdivision: Number(event.target.value) as 8 | 12 | 16 | 20 })}><option value={8}>{t("Eighth notes")}</option><option value={12}>{t("Triplets")}</option><option value={16}>{t("Sixteenth notes")}</option><option value={20}>{t("Quintuplets")}</option></select></label>
-      <label>{t("Voice for detected hits")}<select value={voice} disabled={disabled || recording} onChange={event => updateSettings({ voice: event.target.value as Instrument })}>{VOICES.map(value => <option value={value} key={value}>{t(value)}</option>)}</select></label>
+      <label>{t("Set voice for all hits")}<select value={bulkVoice} disabled={disabled || recording} onChange={event => setAllVoices(event.target.value as Instrument | "suggested")}><option value="mixed" disabled>{t("Per-hit voices")}</option><option value="suggested">{t("Keep suggested voices")}</option>{VOICES.map(value => <option value={value} key={value}>{t(value)}</option>)}</select></label>
+      <label>{t("Voice for notation edits")}<select value={voice} disabled={disabled || recording} onChange={event => setVoice(event.target.value as Instrument)}>{VOICES.map(value => <option value={value} key={value}>{t(value)}</option>)}</select></label>
     </div>
-    {candidate ? <section className={styles.packPreview}><h4>{t("Correct the imported rhythm in notation")}</h4><p>{t(candidate.meter)} · {candidate.bars} {t(candidate.bars === 1 ? "bar" : "bars")} · {candidate.pattern.hits.length} {t("snapped hits")}</p><p>{t("Detected onsets are anchored to the first clear transient. Drag markers on the waveform to correct timing; you can also click a staff position to add or remove a hit.")}</p><TrainerNotationView pattern={candidate.pattern} meter={candidate.meter} grouping={candidate.grouping} showRhythmStems editor={{ instrument: voice, onToggle: toggleStep, isActive: step => candidate.pattern.hits.some(hit => hit.instrument === voice && hit.step === step), isEnabled: () => true }} /><button className="button" type="button" disabled={disabled} onClick={() => onSave({ id: crypto.randomUUID(), level: "groove", meter: candidate.meter, feel: "straight", ...(candidate.grouping ? { grouping: candidate.grouping } : {}), bars: candidate.bars, style: "free", complexity: 2, pattern: candidate.pattern })}>{t("Save notation to a challenge pack")}</button></section> : null}
+    {candidate ? <section className={styles.packPreview}><h4>{t("Correct the imported rhythm in notation")}</h4><p>{t(candidate.meter)} · {candidate.bars} {t(candidate.bars === 1 ? "bar" : "bars")} · {candidate.pattern.hits.length} {t("snapped hits")}</p><p>{t("Detected onsets are anchored to the first clear transient. Drag markers on the waveform to correct timing; you can also click a staff position to add or remove a hit.")}</p><TrainerNotationView pattern={candidate.pattern} meter={candidate.meter} grouping={candidate.grouping} showRhythmStems editor={{ instrument: voice, onToggle: toggleStep, isActive: step => candidate.pattern.hits.some(hit => hit.instrument === voice && hit.step === step), isEnabled: () => true }} /><p><small>{t("Keep a local copy of the source clip with this challenge so you can compare it with the notation later.")}</small></p><button className="button" type="button" disabled={disabled || saving} onClick={() => void saveCandidate()}>{t(saving ? "Saving source audio…" : "Save notation and source audio to a challenge pack")}</button></section> : null}
     {error ? <p role="status" aria-live="polite">{t(error)}</p> : null}
   </section>;
 }

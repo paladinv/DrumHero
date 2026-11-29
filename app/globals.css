@@ -1308,3 +1308,23 @@ html[data-high-contrast="true"][data-theme="dark"]{--ink:#fff;--muted:#f0f0f0;--
   .ear-score-print-root .trainer-notation{display:block!important;width:100%!important;height:auto!important;max-height:68mm}
 }
 .trainer-musicxml-range{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:700px){.trainer-musicxml-score-comparison{grid-template-columns:1fr}.trainer-musicxml-range{grid-template-columns:1fr}}
+
+.trainer-kit-settings{display:grid;gap:.5rem;padding:.65rem;border:1px solid var(--line);border-radius:9px;background:var(--theme-bg-glass,rgba(255,255,255,.45))}
+.trainer-kit-settings>label,.trainer-kit-voice-levels label{display:grid;gap:.3rem;font-size:.74rem;font-weight:750}
+.trainer-kit-settings select{min-width:0;max-width:100%;min-height:36px;padding:.4rem;border:1px solid var(--line);border-radius:7px;background:var(--theme-bg-surface,#fff);color:var(--ink)}
+.trainer-kit-settings p,.trainer-kit-settings small{margin:0;font-size:.72rem;line-height:1.45;color:var(--muted)}
+.trainer-kit-voice-levels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}
+.trainer-kit-voice-levels>strong{grid-column:1/-1;font-size:.76rem}
+.trainer-kit-voice-levels label{padding:.45rem;border:1px solid var(--line);border-radius:7px}
+.trainer-midi-map-row-notes{grid-template-columns:70px repeat(3,minmax(0,1fr))}
+.trainer-midi-channel-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin-top:.45rem}
+.trainer-midi-channel-row label{display:grid;gap:.3rem;font-size:.72rem;font-weight:750}
+.trainer-midi-channel-row select{min-width:0;max-width:100%;min-height:34px;padding:.35rem;border:1px solid var(--line);border-radius:7px;background:var(--theme-bg-surface,#fff);color:var(--ink)}
+.trainer-rudiment-technique{display:grid;gap:.5rem;margin-top:.75rem;padding:.75rem;border:1px solid var(--line);border-radius:10px;background:var(--theme-bg-glass,rgba(255,255,255,.55))}
+.trainer-rudiment-technique h4,.trainer-rudiment-technique p{margin:0}
+.trainer-rudiment-technique p,.trainer-rudiment-technique small{font-size:.75rem;line-height:1.45}
+.trainer-rudiment-hand-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}
+.trainer-rudiment-hand-metrics>div{display:grid;gap:.2rem;padding:.5rem;border:1px solid var(--line);border-radius:8px}
+.trainer-rudiment-hand-metrics strong{font-size:.76rem}
+.trainer-rudiment-hand-metrics span{font-size:.7rem}
+@media(max-width:700px){.trainer-kit-voice-levels,.trainer-midi-channel-row,.trainer-rudiment-hand-metrics{grid-template-columns:1fr}.trainer-midi-map-row-notes{grid-template-columns:1fr 1fr}.trainer-midi-map-row-notes>strong{grid-column:1/-1}}

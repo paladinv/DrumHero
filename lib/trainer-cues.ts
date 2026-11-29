@@ -1,4 +1,4 @@
-import type { Instrument, PracticePattern } from "./types";
+import type { PracticePattern, TrainerVoice } from "./types";
 import type { TrainerCueInstruction } from "./trainer-cue-sequences";
 
 export type TrainerCueMode = "off" | "fill" | "crash" | "loud" | "soft" | "dropout" | "accent-shift" | "custom" | "random";
@@ -24,7 +24,7 @@ export function createTrainerCuePattern(
   cueEveryBars: TrainerCueDensity = 1,
   cueLeadBeats: TrainerCueLead = 1,
   repetitions = 1,
-  cueVoice: Instrument = "hihat",
+  cueVoice: TrainerVoice = "hihat",
   customCues: TrainerCueInstruction[] = [],
 ): TrainerCueResult {
   if (mode === "off") return { pattern, cueSteps: [], label: "", hasDynamicsTargets: false };

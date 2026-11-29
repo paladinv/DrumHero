@@ -1,9 +1,9 @@
-import { arrangementAutomationValue, automationScaleAtHit, buildArrangementBars, humanizeArrangementBars, type ArrangementBar } from './song-builder';
+import { arrangementAutomationValue, automationScaleAtHit, buildArrangementBars, humanizeArrangementBars, meterGroupBeatLengths, type ArrangementBar } from './song-builder';
 import { expressionStrikes } from './song-builder-creative';
 import type { DrumSong } from './song-library';
 import type { SongInstrument } from './types';
 import { DEFAULT_DRUM_MIX, type DrumMixSettings } from './audio';
-export type PlaybackCue = { choke?: boolean; at: number; kind: "click" | "hit"; instrument?: SongInstrument; accent?: boolean; velocity?: number; volumeScale?: number; pan?: number; barIndex: number; mixOverride: DrumMixSettings };
+export type PlaybackCue = { choke?: boolean; at: number; kind: "click" | "hit"; instrument?: SongInstrument; midiNote?: number; accent?: boolean; velocity?: number; volumeScale?: number; pan?: number; barIndex: number; mixOverride: DrumMixSettings };
 export type TrackBar = ArrangementBar & { startsAt: number; duration: number; startBeat?: number };
 export type PlaybackTrack = { bars: TrackBar[]; cues: PlaybackCue[]; duration: number };
 const clampBpm=(value:number)=>Math.max(40,Math.min(200,value));
@@ -55,9 +55,15 @@ export function playbackTrack(song: DrumSong, sectionId?: string, swing = 50, cl
     const bar: TrackBar = { ...source, index: source.index + offset, startsAt: cursor, duration };
     bars.push(bar);
     const quarterMs = 60_000 / source.bpm;
-    const clickStep = quarterMs / Math.max(1, clickSubdivision);
-    for (let clickAt = 0, subdivision = 0; clickAt < duration - 0.00001; clickAt += clickStep, subdivision += 1) {
-      cues.push({ at: cursor + clickAt, kind: "click", barIndex: bar.index, accent: subdivision % clickSubdivision === 0 && clickAt === 0, mixOverride: source.kitMix ?? defaultMix });
+    const subdivision = Math.max(1, Math.round(clickSubdivision));
+    const groupStarts = new Set<number>([0]);
+    let groupAt = 0;
+    for (const length of meterGroupBeatLengths(source.meter,source.measureBeats)) { groupStarts.add(Math.round(groupAt * 1_000_000) / 1_000_000); groupAt += length; }
+    const clickBeats = new Set<number>();
+    for (let clickIndex = 0; clickIndex / subdivision < source.beats - 0.00001; clickIndex += 1) clickBeats.add(Math.round(clickIndex / subdivision * 1_000_000) / 1_000_000);
+    for (const beat of groupStarts) if (beat < source.beats - 0.00001) clickBeats.add(beat);
+    for (const beat of [...clickBeats].sort((a, b) => a - b)) {
+      cues.push({ at: cursor + beat * quarterMs, kind: "click", barIndex: bar.index, accent: groupStarts.has(beat), mixOverride: source.kitMix ?? defaultMix });
     }
     for (const hit of source.hits) {
       const volumeScale = automationScaleAtHit(source, hit);
@@ -79,6 +85,7 @@ export function playbackTrack(song: DrumSong, sectionId?: string, swing = 50, cl
         kind: "hit",
         choke: articulation === "choke",
         instrument: articulation === "foot-splash" ? "openhat" : hit.instrument,
+        midiNote: articulation === "foot-splash" ? 44 : undefined,
         accent: hit.accent,
         velocity: Math.max(1, Math.min(127, Math.round(hit.velocity * arrangementVelocityScale * articulationVelocityScale))),
         volumeScale,

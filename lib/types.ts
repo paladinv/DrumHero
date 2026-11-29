@@ -1,14 +1,24 @@
 export type Level = "Beginner" | "Intermediate" | "Advanced";
 export type Instrument = "kick" | "snare" | "hihat" | "tom" | "crash";
-export type SongInstrument = Instrument | "openhat" | "ride" | "rimshot" | "cowbell" | "shaker" | "tambourine" | "custom1" | "custom2" | "custom3" | "custom4" | "custom5" | "custom6" | "custom7" | "custom8";
-export const SONG_INSTRUMENTS: SongInstrument[] = ["kick", "snare", "hihat", "openhat", "ride", "rimshot", "tom", "crash", "cowbell", "shaker", "tambourine", "custom1", "custom2", "custom3", "custom4", "custom5", "custom6", "custom7", "custom8"];
+export const TRAINER_VOICES = ["kick", "snare", "hihat", "openhat", "ride", "rimshot", "tomHigh", "tom", "tomLow", "crash", "cowbell", "shaker", "tambourine"] as const;
+export type TrainerVoice = typeof TRAINER_VOICES[number];
+/** Closest core-kit mesh used for the 3D strike animation of an expanded Trainer voice. */
+export function trainerVoiceToKitInstrument(voice: TrainerVoice): Instrument {
+  if (voice === "openhat" || voice === "ride" || voice === "shaker" || voice === "tambourine") return "hihat";
+  if (voice === "rimshot") return "snare";
+  if (voice === "tomHigh" || voice === "tomLow") return "tom";
+  if (voice === "cowbell") return "crash";
+  return voice;
+}
+export type SongInstrument = TrainerVoice | "custom1" | "custom2" | "custom3" | "custom4" | "custom5" | "custom6" | "custom7" | "custom8";
+export const SONG_INSTRUMENTS: SongInstrument[] = [...TRAINER_VOICES, "custom1", "custom2", "custom3", "custom4", "custom5", "custom6", "custom7", "custom8"];
 export type SongHitArticulation = "normal" | "flam" | "drag" | "buzz" | "roll" | "choke" | "foot-splash";
 export type MidiArticulation = "closed-hat" | "open-hat" | "pedal-hat" | "foot-splash" | "ride" | "crash" | "rimshot" | "side-stick";
 export type SongPartHit = Omit<PatternHit, "instrument" | "articulation" | "tuplet" | "grace"> & { instrument: SongInstrument; velocity?: number; ghost?: boolean; articulation?: SongHitArticulation; sticking?: "R" | "L"; timingOffsetMs?: number };
 
 export type PatternHit = {
   step: number;
-  instrument: Instrument;
+  instrument: TrainerVoice;
   /** Optional right/left hand target, used by rudiment practice and notation. */
   sticking?: "R" | "L";
   accent?: boolean;
@@ -23,6 +33,8 @@ export type PatternHit = {
   grace?: true;
   /** MIDI kit articulation required for this hit when articulation scoring is enabled. */
   midiArticulationTarget?: MidiArticulation;
+  /** Grid used by this event when a sight-reading phrase mixes rhythmic subdivisions. */
+  sightSubdivision?: 4 | 8 | 12 | 16;
 };
 
 export type PracticePattern = {
@@ -59,7 +71,7 @@ export type Groove = PracticePattern & { style: string; focus: string; meter?: s
 
 export type HitRating = "great" | "good" | "miss" | "extra";
 export type RatedHit = {
-  instrument: Instrument;
+  instrument: TrainerVoice;
   rating: HitRating;
   offsetMs: number | null;
   velocity?: number;

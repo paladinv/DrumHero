@@ -1,9 +1,9 @@
 import { normalizeSong, type DrumSong, type SongMusicXmlSource, type SongSection } from "./song-library";
-import { SONG_INSTRUMENTS, type Groove, type Instrument, type SongHitArticulation, type SongInstrument } from "./types";
+import { SONG_INSTRUMENTS, TRAINER_VOICES, type Groove, type Instrument, type SongHitArticulation, type SongInstrument, type TrainerVoice } from "./types";
 import { cleanMeterLabel, meterBeats } from "./song-builder";
 
 export type MusicXmlSource = { id: string; label: string; count: number; defaultVoice: SongInstrument | null };
-export type MusicXmlNote = { measure: number; beat: number; sourceId: string; velocity: number; duration: number; sticking?: "R" | "L"; accent?: boolean; ghost?: boolean; grace?: boolean; articulation?: SongHitArticulation; tuplet?: { actualNotes: number; normalNotes: number }; unsupported?: string[] };
+export type MusicXmlNote = { measure: number; beat: number; sourceId: string; velocity: number; duration: number; flagCount?: number; sticking?: "R" | "L"; accent?: boolean; ghost?: boolean; grace?: boolean; articulation?: SongHitArticulation; tuplet?: { actualNotes: number; normalNotes: number }; unsupported?: string[] };
 export type MusicXmlPreview = { title: string; artist: string; measures: Array<{ meter: string; bpm: number; beats: number }>; notes: MusicXmlNote[]; sources: MusicXmlSource[]; warnings: string[] };
 export type MusicXmlMapping = Record<string, SongInstrument | "ignore">;
 
@@ -188,6 +188,8 @@ export function previewMusicXmlImport(xml: string, fallbackTitle = "MusicXML imp
             const timeModification = firstChild(item, "time-modification");
             const actualNotes = Number(textOf(timeModification, "actual-notes")), normalNotes = Number(textOf(timeModification, "normal-notes"));
             const tuplet = actualNotes > 0 && normalNotes > 0 && actualNotes !== normalNotes ? { actualNotes, normalNotes } : undefined;
+            const noteType = textOf(item, "type").toLowerCase();
+            const flagCount = ({ quarter: 0, eighth: 1, "16th": 2, "32nd": 3, "64th": 4 } as Record<string, number>)[noteType];
             const grace = !!firstChild(item, "grace");
             const articulationNodes = Array.from(item.getElementsByTagName("*")).filter(element => ["articulations", "technical", "ornaments"].includes(element.parentElement?.localName ?? ""));
             const articulationNames = new Set(articulationNodes.flatMap(element => Array.from(element.children).map(child => child.localName.toLowerCase())));
@@ -205,7 +207,7 @@ export function previewMusicXmlImport(xml: string, fallbackTitle = "MusicXML imp
             if (Array.from(item.getElementsByTagName("*")).some(element => element.localName === "ornaments" && Array.from(element.children).some(child => child.localName !== "tremolo"))) unsupported.add("ornaments beyond drum rolls");
             const supportedMarks = new Set(["accent", "strong-accent", "staccato", "staccatissimo", "stopped"]);
             if (Array.from(item.getElementsByTagName("*")).some(element => element.localName === "articulations" && Array.from(element.children).some(child => !supportedMarks.has(child.localName)))) unsupported.add("articulations beyond accents, ghost notes, and chokes");
-            record.notes.push({ measure: number, beat, sourceId, velocity, duration, ...(sticking ? { sticking } : {}), ...(accent ? { accent } : {}), ...(ghost ? { ghost } : {}), ...(grace ? { grace: true } : {}), ...(articulation ? { articulation } : {}), ...(tuplet ? { tuplet } : {}), ...(unsupported.size ? { unsupported: [...unsupported] } : {}) });
+            record.notes.push({ measure: number, beat, sourceId, velocity, duration, ...(flagCount === undefined ? {} : { flagCount }), ...(sticking ? { sticking } : {}), ...(accent ? { accent } : {}), ...(ghost ? { ghost } : {}), ...(grace ? { grace: true } : {}), ...(articulation ? { articulation } : {}), ...(tuplet ? { tuplet } : {}), ...(unsupported.size ? { unsupported: [...unsupported] } : {}) });
           }
           if (!chord) { previousNoteBeat = cursor; cursor += duration; maxCursor = Math.max(maxCursor, cursor); }
         }
@@ -244,14 +246,15 @@ function supportedTrainerSubdivision(beatPositions: number[], beats: number): nu
   return 16;
 }
 
-function supportedSubdivision(beatPositions: number[], beats: number): 4 | 8 | 12 | 16 | 20 {
+function supportedSubdivision(beatPositions: number[], beats: number): 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32 {
   const matches = (subdivision: number) => beatPositions.every(beat => Math.abs(beat * subdivision / 4 - Math.round(beat * subdivision / 4)) < 0.015);
-  return ([4, 8, 12, 16, 20] as const).filter(value => value === 20 || Number.isInteger(beats * value / 4)).find(matches) ?? 16;
+  return ([4, 8, 12, 16, 20, 24, 28, 32] as const).find(matches) ?? 16;
 }
 
-export type TrainerMusicXmlMapping = Record<string, Instrument | "ignore">;
+export type TrainerMusicXmlMapping = Record<string, TrainerVoice | "ignore">;
 
-function trainerVoice(voice: SongInstrument | null | undefined): Instrument | null {
+function trainerVoice(voice: SongInstrument | null | undefined): TrainerVoice | null {
+  if (voice && TRAINER_VOICES.includes(voice as TrainerVoice)) return voice as TrainerVoice;
   if (voice === "kick" || voice === "snare" || voice === "tom" || voice === "crash") return voice;
   if (voice === "hihat" || voice === "openhat" || voice === "ride") return "hihat";
   if (voice === "rimshot") return "snare";
@@ -287,7 +290,7 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
   let cumulativeBeats = 0;
   measures.forEach(measure => { measureStarts.push(cumulativeBeats); cumulativeBeats += measure.beats; });
   const sourceNotes = preview.notes.filter(note => note.measure >= firstMeasure && note.measure <= lastMeasure);
-  const assignNotes = (resolveVoice: (note: MusicXmlNote) => Instrument | "ignore") => sourceNotes.flatMap(note => {
+  const assignNotes = (resolveVoice: (note: MusicXmlNote) => TrainerVoice | "ignore") => sourceNotes.flatMap(note => {
     const voice = resolveVoice(note);
     return voice === "ignore" ? [] : [{ ...note, voice, position: measureStarts[note.measure - firstMeasure]! + note.beat }];
   });
@@ -303,7 +306,7 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
     if (!assigned.length) return null;
     const subdivision = supportedTrainerSubdivision(assigned.map(note => note.position), beats);
     const totalSteps = Math.ceil(beats * subdivision / 4);
-    const merged = new Map<string, { step: number; instrument: Instrument; accent?: boolean; sticking?: "R" | "L"; articulation?: "flam" | "drag" | "buzz"; tuplet?: { actualNotes: number; normalNotes: number }; grace?: true }>();
+    const merged = new Map<string, { step: number; instrument: TrainerVoice; accent?: boolean; sticking?: "R" | "L"; articulation?: "flam" | "drag" | "buzz"; flagCount?: number; tuplet?: { actualNotes: number; normalNotes: number }; grace?: true }>();
     for (const note of assigned) {
       const rawStep = note.position * subdivision / 4;
       const step = Math.max(0, Math.min(totalSteps - 1, Math.round(rawStep)));
@@ -312,7 +315,7 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
       const articulation = note.grace ? undefined : note.articulation === "roll" ? "buzz" : note.articulation === "flam" || note.articulation === "drag" || note.articulation === "buzz" ? note.articulation : undefined;
       if (note.articulation && !articulation && note.articulation !== "normal" && !note.grace) warnings.add(`The Trainer cannot preserve the ${note.articulation} articulation.`);
       const key = `${note.voice}:${step}:${note.grace ? "grace" : "principal"}`, previous = merged.get(key);
-      merged.set(key, { step, instrument: note.voice, accent: Boolean(previous?.accent || note.velocity >= 108 || note.accent), sticking: note.sticking ?? previous?.sticking, articulation: articulation ?? previous?.articulation, tuplet: note.tuplet ?? previous?.tuplet, ...(note.grace || previous?.grace ? { grace: true } : {}) });
+      merged.set(key, { step, instrument: note.voice, accent: Boolean(previous?.accent || note.velocity >= 108 || note.accent), sticking: note.sticking ?? previous?.sticking, articulation: articulation ?? previous?.articulation, flagCount: note.flagCount ?? previous?.flagCount, tuplet: note.tuplet ?? previous?.tuplet, ...(note.grace || previous?.grace ? { grace: true } : {}) });
     }
     const tupletRatios = [...new Set(assigned.flatMap(note => note.tuplet ? [`${note.tuplet.actualNotes}:${note.tuplet.normalNotes}`] : []))];
     const tupletLabel = tupletRatios.length === 1 ? tupletRatios[0] : undefined;
@@ -336,7 +339,7 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
   };
   const pattern = makePattern(mapped, false)!;
   const sourcePattern = makePattern(sourceMapped, true);
-  if (sourceNotes.some(note => note.tuplet) && pattern.subdivision === 16 && sourceNotes.some(note => note.tuplet && Math.abs(note.position * pattern.subdivision / 4 - Math.round(note.position * pattern.subdivision / 4)) > 0.015)) warnings.add("Some tuplet positions could not be represented exactly on the selected Trainer grid; compare them with the source score.");
+  if (sourceMapped.some(note => note.tuplet) && pattern.subdivision === 16 && sourceMapped.some(note => note.tuplet && Math.abs(note.position * pattern.subdivision / 4 - Math.round(note.position * pattern.subdivision / 4)) > 0.015)) warnings.add("Some tuplet positions could not be represented exactly on the selected Trainer grid; compare them with the source score.");
   return {
     pattern, sourcePattern,
     noteCount: mapped.length,

@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import type { TrainerRound } from "@/lib/trainer";
-import type { Instrument, PracticePattern } from "@/lib/types";
+import { TRAINER_VOICES, type TrainerVoice, type PracticePattern } from "@/lib/types";
 import { TrainerNotationView } from "@/components/TrainerNotationView";
 import { useLocalization } from "@/components/LocalizationProvider";
 import { localizedPattern } from "@/lib/teaching-pattern-display";
 
-const VOICES: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const VOICES: readonly TrainerVoice[] = TRAINER_VOICES;
 
 function accuracy(round: TrainerRound) {
   if (round.mode !== "scored" || !round.result || round.inputClipped || round.uncertainDetections) return null;
@@ -42,7 +42,7 @@ export function TrainerProgressReport({ rounds, patterns, onClearHistory }: { ro
     patternTotals.set(pattern.id, item);
   }
   const mostPractised = [...patternTotals.values()].sort((a, b) => b.sessions - a.sessions).slice(0, 3);
-  const voiceTotals = new Map<Instrument, { onTime: number; total: number }>(VOICES.map(voice => [voice, { onTime: 0, total: 0 }]));
+  const voiceTotals = new Map<TrainerVoice, { onTime: number; total: number }>(VOICES.map(voice => [voice, { onTime: 0, total: 0 }]));
   const scoredRounds = reliable.filter(item => item.mode === "scored");
   for (const round of scoredRounds) {
     if (round.hits?.length) {

@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { normalizeTrainerCueSequence, parseSavedTrainerCueSequences, type SavedTrainerCueSequence, type TrainerCueAction, type TrainerCueSequence } from "@/lib/trainer-cue-sequences";
-import type { Instrument } from "@/lib/types";
+import { TRAINER_VOICES, type TrainerVoice } from "@/lib/types";
 
 const KEY = "drum-hero:trainer-cue-sequences:v1";
-const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const voices: readonly TrainerVoice[] = TRAINER_VOICES;
 const actionLabels: Record<TrainerCueAction, string> = { crash: "Add a crash", loud: "Play louder", soft: "Play softer", dropout: "Drop one voice", "accent-shift": "Shift the accent" };
 
 export function TrainerCueSequenceEditor({ value, beatsPerBar, disabled, onChange }: {
@@ -19,7 +19,7 @@ export function TrainerCueSequenceEditor({ value, beatsPerBar, disabled, onChang
   const [selectedId, setSelectedId] = useState("");
   const [action, setAction] = useState<TrainerCueAction>("crash");
   const [beat, setBeat] = useState(1);
-  const [voice, setVoice] = useState<Instrument>("hihat");
+  const [voice, setVoice] = useState<TrainerVoice>("hihat");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -68,7 +68,7 @@ export function TrainerCueSequenceEditor({ value, beatsPerBar, disabled, onChang
     <div className="trainer-cue-sequence-add">
       <label>Response<select value={action} disabled={disabled} onChange={event => setAction(event.target.value as TrainerCueAction)}>{Object.entries(actionLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label>Beat<select value={Math.min(beat, beatsPerBar)} disabled={disabled} onChange={event => setBeat(Number(event.target.value))}>{Array.from({ length: Math.max(1, Math.min(16, beatsPerBar)) }, (_, index) => index + 1).map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-      {action === "dropout" && <label>Voice<select value={voice} disabled={disabled} onChange={event => setVoice(event.target.value as Instrument)}>{voices.map(item => <option key={item} value={item}>{item}</option>)}</select></label>}
+      {action === "dropout" && <label>Voice<select value={voice} disabled={disabled} onChange={event => setVoice(event.target.value as TrainerVoice)}>{voices.map(item => <option key={item} value={item}>{item}</option>)}</select></label>}
       <button type="button" className="button-secondary" disabled={disabled} onClick={addCue}>Add response</button>
     </div>
     <ol className="trainer-cue-sequence-list" aria-label="Responses in this sequence">{value.cues.map((cue, index) => <li key={`${cue.action}-${cue.beat}-${index}`}><span>{index + 1}. {actionLabels[cue.action]}{cue.action === "dropout" ? ` · ${cue.voice ?? "hihat"}` : ""} on beat {cue.beat}</span><button type="button" className="button-secondary" aria-label={`Remove response ${index + 1}`} disabled={disabled} onClick={() => { setSelectedId(""); update({ ...value, cues: value.cues.filter((_, cueIndex) => cueIndex !== index) }); }}>Remove</button></li>)}</ol>

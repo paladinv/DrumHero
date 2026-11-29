@@ -1,4 +1,4 @@
-import type { PracticePattern } from "./types";
+import { TRAINER_VOICES, type PracticePattern, type TrainerVoice } from "./types";
 import type { SavedTrainerTake, TrainerCoachLocation } from "./trainer-take-library";
 
 export const TRAINER_COACH_PACKAGE_FORMAT = "drum-hero-trainer-coach-package-v1";
@@ -56,7 +56,7 @@ function validDynamicsMarkers(value: unknown) {
 function coachPattern(value: unknown, expectedId: string): PracticePattern | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const item = value as Partial<PracticePattern>;
-  const voices = ["kick", "snare", "hihat", "tom", "crash"];
+  const voices: readonly TrainerVoice[] = TRAINER_VOICES;
   if (item.id !== expectedId || typeof item.name !== "string" || item.name.length > 200 || typeof item.description !== "string" ||
       !["Beginner", "Intermediate", "Advanced"].includes(String(item.level)) || !Number.isFinite(item.beats) || item.beats! <= 0 ||
       !Number.isInteger(item.subdivision) || item.subdivision! < 4 || item.subdivision! > 240 || item.subdivision! % 4 !== 0 || !Number.isInteger(item.beats! * item.subdivision! / 4) ||
@@ -103,7 +103,7 @@ export function trainerCoachLocation(timeMs: number, packageData: Pick<CoachTake
     beat: Math.round((beatInBar + 1) * 4) / 4,
     ...(packageData.pattern ? { step: Math.floor(beatInBar * subdivisionsPerBeat + 0.00001) } : {}),
   };
-  if (["kick", "snare", "hihat", "tom", "crash"].includes(voice ?? "")) location.voice = voice as TrainerCoachLocation["voice"];
+  if (TRAINER_VOICES.includes(voice as TrainerVoice)) location.voice = voice as TrainerCoachLocation["voice"];
   return location;
 }
 
@@ -150,7 +150,7 @@ export function parseCoachFeedback(raw: string): CoachFeedback {
         (comment.location !== undefined && (!comment.location || !Number.isInteger(comment.location.bar) || comment.location.bar < 1 || comment.location.bar > 4096 ||
           !Number.isFinite(comment.location.beat) || comment.location.beat < 1 || comment.location.beat > 16 ||
           (comment.location.step !== undefined && (!Number.isInteger(comment.location.step) || comment.location.step < 0 || comment.location.step > 512)) ||
-          (comment.location.voice !== undefined && !["kick", "snare", "hihat", "tom", "crash"].includes(comment.location.voice))))) {
+          (comment.location.voice !== undefined && !TRAINER_VOICES.includes(comment.location.voice)))) {
       throw new Error("The coach response contains an invalid time-coded comment.");
     }
     commentIds.add(comment.id);

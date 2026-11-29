@@ -15,6 +15,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 
 data class AndroidPracticeSession(
     val id: String,
@@ -57,15 +58,29 @@ private val PORTABLE_SONG_VOICES = setOf("kick", "snare", "hihat", "openhat", "r
 internal fun portableSongPatternId(songId: String, sectionId: String, partId: String, bar: Int): String =
     "song-part-${UUID.nameUUIDFromBytes(JSONArray().put(songId).put(sectionId).put(partId).put(bar).toString().toByteArray(Charsets.UTF_8))}"
 
+internal fun portableSongMeterBeats(meter: String, durationHint: Double = 4.0): Double {
+    val match = Regex("(\\d+)\\s*/\\s*(\\d+)").findAll(meter).lastOrNull()
+    val numerator = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return 4.0
+    val denominator = match.groupValues.getOrNull(2)?.toIntOrNull() ?: return 4.0
+    if (numerator !in 1..32 || denominator !in setOf(2, 4, 8, 16)) return 4.0
+    val candidates = mutableListOf(numerator * 4.0 / denominator)
+    if (denominator == 8 && numerator >= 6 && numerator % 3 == 0) candidates += numerator / 3.0
+    val hint = durationHint.takeIf { it.isFinite() && it > 0.0 } ?: 4.0
+    return candidates.minByOrNull { candidate ->
+        val ratio = hint / candidate
+        kotlin.math.abs(ratio - ratio.roundToInt())
+    } ?: 4.0
+}
+
 internal fun portableSongPartBarCount(song: JSONObject, section: JSONObject, part: JSONObject): Int {
     val meter = part.optString("meter").ifBlank { section.optString("meter").ifBlank { song.optString("meter", "4/4") } }
-    val beatsPerBar = meter.substringBefore('/').toIntOrNull()?.coerceIn(1, 12) ?: 4
+    val totalBeats = part.optDouble("beats", 4.0).coerceIn(0.25, 256.0)
+    val beatsPerBar = portableSongMeterBeats(meter, totalBeats)
     val subdivision = part.optInt("subdivision", 16).takeIf { it in setOf(4, 8, 12, 16, 20) } ?: 16
-    val stepsPerBar = (beatsPerBar * subdivision / 4.0).toInt().coerceAtLeast(1)
+    val stepsPerBar = (beatsPerBar * subdivision / 4.0).roundToInt().coerceAtLeast(1)
     val hits = part.optJSONArray("hits")
     var maxStep = -1
     if (hits != null) for (index in 0 until hits.length()) maxStep = maxOf(maxStep, hits.optJSONObject(index)?.optInt("step", -1) ?: -1)
-    val totalBeats = part.optDouble("beats", beatsPerBar.toDouble()).coerceIn(0.25, 256.0)
     return maxOf(1, kotlin.math.ceil(totalBeats / beatsPerBar).toInt(), kotlin.math.ceil((maxStep + 1).coerceAtLeast(0) / stepsPerBar.toDouble()).toInt()).coerceAtMost(64)
 }
 
@@ -126,13 +141,75 @@ private fun validatePortableSongs(songs: JSONArray) {
                 require(songBars <= 512 && totalBars <= 20_000) { "The learning archive contains too many song bars to browse on Android." }
                 totalHits += hits.length()
                 require(totalHits <= 100_000) { "The learning archive contains too many personal-song score events." }
-                val steps = (beats * subdivision / 4.0).toInt()
+                val steps = (beats * subdivision / 4.0).roundToInt()
                 for (hitIndex in 0 until hits.length()) {
                     val hit = hits.optJSONObject(hitIndex) ?: throw IllegalArgumentException("The learning archive contains an invalid song score event.")
                     require(hit.optInt("step", -1) in 0 until steps && hit.optString("instrument") in PORTABLE_SONG_VOICES) {
                         "The learning archive contains an invalid song score event."
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun validateLearningToolPattern(pattern: JSONObject) {
+    val id = pattern.optString("id")
+    val name = pattern.optString("name")
+    val beats = pattern.optDouble("beats", Double.NaN)
+    val subdivision = pattern.optInt("subdivision", -1)
+    val hits = pattern.optJSONArray("hits") ?: throw IllegalArgumentException("A saved ear-training score is missing its notes.")
+    require(id.isNotBlank() && id.length <= 160 && name.isNotBlank() && name.length <= 120 &&
+        beats.isFinite() && beats in 0.5..32.0 && beats * 2 % 1.0 == 0.0 && subdivision in 4..240 && subdivision % 4 == 0 &&
+        beats * subdivision / 4.0 % 1.0 == 0.0 && beats * subdivision / 4.0 <= 2048 && hits.length() <= 2048) {
+        "A saved ear-training score has invalid timing or size."
+    }
+    val steps = (beats * subdivision / 4.0).toInt()
+    for (index in 0 until hits.length()) {
+        val hit = hits.optJSONObject(index) ?: throw IllegalArgumentException("A saved ear-training score contains an invalid note.")
+        require(hit.optInt("step", -1) in 0 until steps && hit.optString("instrument") in PORTABLE_SONG_VOICES) {
+            "A saved ear-training score contains an invalid note."
+        }
+    }
+}
+
+private fun validateEarTrainingPacks(packs: JSONArray) {
+    require(packs.length() <= 100) { "The learning archive contains too many ear-training packs." }
+    val ids = mutableSetOf<String>()
+    for (index in 0 until packs.length()) {
+        val pack = packs.optJSONObject(index) ?: throw IllegalArgumentException("The learning archive contains an invalid ear-training pack.")
+        val id = pack.optString("id")
+        val name = pack.optString("name").trim()
+        val items = pack.optJSONArray("items") ?: throw IllegalArgumentException("An ear-training pack is missing its scores.")
+        require(id.isNotBlank() && id.length <= 120 && ids.add(id) && name.isNotBlank() && name.length <= 80 && items.length() in 2..12) {
+            "The learning archive contains an invalid ear-training pack."
+        }
+        val patternIds = mutableSetOf<String>()
+        for (itemIndex in 0 until items.length()) {
+            val pattern = items.optJSONObject(itemIndex) ?: throw IllegalArgumentException("An ear-training pack contains an invalid score.")
+            validateLearningToolPattern(pattern)
+            require(patternIds.add(pattern.optString("id"))) { "An ear-training pack contains duplicate scores." }
+        }
+    }
+}
+
+private fun validateSetlists(setlists: JSONArray) {
+    require(setlists.length() <= 100) { "The learning archive contains too many setlists." }
+    val ids = mutableSetOf<String>()
+    for (index in 0 until setlists.length()) {
+        val setlist = setlists.optJSONObject(index) ?: throw IllegalArgumentException("The learning archive contains an invalid setlist.")
+        val id = setlist.optString("id")
+        val name = setlist.optString("name").trim()
+        val entries = setlist.optJSONArray("entries") ?: throw IllegalArgumentException("A setlist is missing its song entries.")
+        require(id.isNotBlank() && id.length <= 120 && ids.add(id) && name.isNotBlank() && name.length <= 80 && entries.length() <= 100) {
+            "The learning archive contains an invalid setlist."
+        }
+        for (entryIndex in 0 until entries.length()) {
+            val entry = entries.optJSONObject(entryIndex) ?: throw IllegalArgumentException("A setlist contains an invalid entry.")
+            require(entry.optString("id").isNotBlank() && entry.optString("songId").isNotBlank() &&
+                entry.optString("sectionId").isNotBlank() && entry.optString("partId").isNotBlank() &&
+                entry.optInt("bar", -1) in 0..63 && entry.optInt("bpm", -1) in 40..200 && entry.optInt("repetitions", -1) in setOf(1, 2, 4, 8, 16)) {
+                "A setlist contains an invalid song entry."
             }
         }
     }
@@ -167,6 +244,18 @@ private fun mergePortableArray(current: JSONArray?, incoming: JSONArray?, limit:
     add(current, replace = false)
     add(incoming, replace = incomingWins)
     return JSONArray().also { merged -> ordered.values.take(limit).forEach { merged.put(it) } }
+}
+
+private fun mergePracticeDates(current: JSONArray?, incoming: JSONArray?): JSONArray {
+    val dates = sortedSetOf<String>()
+    for (source in listOf(current, incoming)) {
+        if (source == null) continue
+        for (index in 0 until source.length()) {
+            val value = source.optString(index)
+            if (value.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && runCatching { LocalDate.parse(value) }.isSuccess) dates += value
+        }
+    }
+    return JSONArray(dates.toList())
 }
 
 private fun mergeTrainerPractice(current: JSONObject?, incoming: JSONObject): JSONObject {
@@ -270,11 +359,13 @@ fun parseAndroidArchive(raw: String, lessonIds: Set<String>, patternIds: Set<Str
                 val meter = row.optString("meter")
                 val subdivision = row.optInt("subdivision", -1)
                 val beats = row.optDouble("beats", Double.NaN)
-                val expectedBeats = if (meter == "7/8") 3.5 else meter.substringBefore('/').toDoubleOrNull() ?: Double.NaN
-                val supportedMeters = when (level) { "Beginner" -> setOf("4/4"); "Intermediate" -> setOf("4/4", "3/4"); "Advanced" -> setOf("4/4", "3/4", "5/4", "7/8"); else -> emptySet() }
+                val numerator = meter.substringBefore('/').toIntOrNull() ?: 0
+                val denominator = meter.substringAfter('/', "0").toIntOrNull() ?: 0
+                val expectedBeats = if (denominator > 0) numerator * 4.0 / denominator else Double.NaN
+                val supportedMeters = when (level) { "Beginner" -> setOf("4/4"); "Intermediate" -> setOf("4/4", "3/4", "2/4", "6/8"); "Advanced" -> setOf("4/4", "3/4", "2/4", "5/4", "6/8", "7/8", "9/8", "12/8"); else -> emptySet() }
                 require(id.isNotBlank() && id.length <= 100 && templateIds.add(id) && row.optString("name").isNotBlank() && row.optString("name").length <= 80 &&
-                    meter in supportedMeters && subdivision in setOf(4, 8, 12, 16) && (level == "Advanced" || subdivision !in setOf(12, 16)) &&
-                    !(meter == "7/8" && subdivision % 8 != 0) && beats.isFinite() && kotlin.math.abs(beats - expectedBeats) < 0.0001 &&
+                    meter in supportedMeters && subdivision in setOf(4, 8, 12, 16) && (level != "Beginner" || subdivision !in setOf(12, 16)) && (level == "Advanced" || subdivision != 12) &&
+                    !(denominator == 8 && subdivision % 8 != 0) && beats.isFinite() && kotlin.math.abs(beats - expectedBeats) < 0.0001 &&
                     validArchiveDate(row.optString("createdAt")) && hits != null && hits.length() in 1..120) {
                     "The learning archive contains invalid phrase templates."
                 }
@@ -287,6 +378,7 @@ fun parseAndroidArchive(raw: String, lessonIds: Set<String>, patternIds: Set<Str
                     val voice = hit.optString("instrument")
                     val velocity = hit.optInt("velocityTarget", -1)
                     require(step in 0 until stepCount && voice in setOf("kick", "snare", "hihat", "tom", "crash") && noteKeys.add("$step/$voice") &&
+                        (hit.optString("sticking").isBlank() || hit.optString("sticking") in setOf("R", "L")) && (hit.optString("articulation").isBlank() || hit.optString("articulation") in setOf("flam", "drag", "buzz")) &&
                         (velocity == -1 || velocity in 1..127)) { "The learning archive contains invalid phrase templates." }
                     notesPerStep[step] = (notesPerStep[step] ?: 0) + 1
                     require(notesPerStep.getValue(step) <= 3) { "The learning archive contains invalid phrase templates." }
@@ -337,14 +429,24 @@ fun parseAndroidArchive(raw: String, lessonIds: Set<String>, patternIds: Set<Str
         }
     }
     val passthrough = JSONObject()
-    listOf("earTraining", "trainerPractice", "guidedPracticeSession", "weeklyGoal", "personalSongs", "customGrooves", "sightReading")
+    listOf("earTraining", "earTrainingPacks", "setlists", "trainerPractice", "guidedPracticeSession", "weeklyGoal", "personalSongs", "customGrooves", "sightReading", "practiceDates")
         .forEach { key -> root.opt(key)?.let { value -> if (value != JSONObject.NULL) passthrough.put(key, value) } }
     val earCount = passthrough.optJSONArray("earTraining")?.length() ?: 0
     val trainerRounds = passthrough.optJSONObject("trainerPractice")?.optJSONArray("rounds")
     val trainerCount = trainerRounds?.length() ?: 0
     val sightCount = passthrough.optJSONObject("sightReading")?.optJSONArray("attempts")?.length() ?: 0
+    val importedPracticeDates = passthrough.optJSONArray("practiceDates")
+    require((importedPracticeDates?.length() ?: 0) <= 10_000) { "The learning archive contains too many practice dates." }
+    if (importedPracticeDates != null) for (index in 0 until importedPracticeDates.length()) {
+        val date = importedPracticeDates.optString(index)
+        require(date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && runCatching { LocalDate.parse(date) }.isSuccess) {
+            "The learning archive contains an invalid practice date."
+        }
+    }
     require(earCount <= 100 && trainerCount <= 1000 && (passthrough.optJSONArray("personalSongs")?.length() ?: 0) <= 200 &&
         (passthrough.optJSONArray("customGrooves")?.length() ?: 0) <= 100) { "The learning archive contains too many optional records." }
+    passthrough.optJSONArray("earTrainingPacks")?.let(::validateEarTrainingPacks)
+    passthrough.optJSONArray("setlists")?.let(::validateSetlists)
     if (passthrough.has("earTraining")) {
         val ear = passthrough.optJSONArray("earTraining") ?: throw IllegalArgumentException("The learning archive has invalid ear-training history.")
         val ids = mutableSetOf<String>()
@@ -429,6 +531,188 @@ class DrumProgressStore(context: Context) : SQLiteOpenHelper(context.application
         return buildList {
             for (index in 0 until songs.length()) songs.optJSONObject(index)?.let { add(JSONObject(it.toString())) }
         }
+    }
+
+    fun earTrainingPacks(): List<JSONObject> = portableRecords("earTrainingPacks")
+    fun setlists(): List<JSONObject> = portableRecords("setlists")
+
+    fun localRecordings(): List<JSONObject> {
+        val records = readableDatabase.rawQuery("SELECT value FROM archive_extras WHERE key='local-recordings'", null).use { cursor ->
+            if (cursor.moveToFirst()) runCatching { JSONArray(cursor.getString(0)) }.getOrNull() else null
+        } ?: return emptyList()
+        return buildList { for (index in 0 until records.length()) records.optJSONObject(index)?.let { add(JSONObject(it.toString())) } }
+    }
+
+    fun saveLocalRecording(record: JSONObject) {
+        val id = record.optString("id")
+        val title = record.optString("title").trim()
+        require(Regex("[a-fA-F0-9-]{36}").matches(id) && title.isNotBlank() && title.length <= 80 &&
+            record.optLong("durationMs", -1) in 1..86_400_000 && record.optLong("sizeBytes", -1) in 1..100_000_000 &&
+            validArchiveDate(record.optString("createdAt")) && record.optString("mimeType") == "audio/mp4") {
+            "This recording has invalid details."
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = db.rawQuery("SELECT value FROM archive_extras WHERE key='local-recordings'", null).use { cursor ->
+                if (cursor.moveToFirst()) runCatching { JSONArray(cursor.getString(0)) }.getOrNull() ?: JSONArray() else JSONArray()
+            }
+            val next = JSONArray()
+            var found = false
+            for (index in 0 until current.length()) {
+                val existing = current.optJSONObject(index) ?: continue
+                if (existing.optString("id") == id) { next.put(JSONObject(record.toString())); found = true }
+                else next.put(JSONObject(existing.toString()))
+            }
+            if (!found) {
+                require(next.length() < 100) { "This device already has 100 saved takes. Delete a take before recording another." }
+                next.put(JSONObject(record.toString()))
+            }
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "local-recordings"); put("value", next.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun deleteLocalRecording(id: String) {
+        if (!Regex("[a-fA-F0-9-]{36}").matches(id)) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = db.rawQuery("SELECT value FROM archive_extras WHERE key='local-recordings'", null).use { cursor ->
+                if (cursor.moveToFirst()) runCatching { JSONArray(cursor.getString(0)) }.getOrNull() ?: JSONArray() else JSONArray()
+            }
+            val next = JSONArray()
+            for (index in 0 until current.length()) {
+                val existing = current.optJSONObject(index) ?: continue
+                if (existing.optString("id") != id) next.put(JSONObject(existing.toString()))
+            }
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "local-recordings"); put("value", next.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    private fun portableRecords(key: String): List<JSONObject> {
+        val extras = readableDatabase.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor ->
+            if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject()
+        }
+        val records = extras.optJSONArray(key) ?: return emptyList()
+        return buildList { for (index in 0 until records.length()) records.optJSONObject(index)?.let { add(JSONObject(it.toString())) } }
+    }
+
+    fun saveEarTrainingPack(pack: JSONObject) = savePortableRecord("earTrainingPacks", pack, 100, ::validateEarTrainingPacks)
+    fun saveSetlist(setlist: JSONObject) = savePortableRecord("setlists", setlist, 100, ::validateSetlists)
+
+    private fun savePortableRecord(key: String, record: JSONObject, maxRows: Int, validate: (JSONArray) -> Unit) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val extras = db.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor ->
+                if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject()
+            }
+            val current = extras.optJSONArray(key) ?: JSONArray()
+            val next = JSONArray()
+            var replaced = false
+            for (index in 0 until current.length()) {
+                val existing = current.optJSONObject(index) ?: continue
+                if (existing.optString("id") == record.optString("id")) {
+                    next.put(JSONObject(record.toString()))
+                    replaced = true
+                } else next.put(JSONObject(existing.toString()))
+            }
+            if (!replaced) next.put(JSONObject(record.toString()))
+            require(next.length() <= maxRows)
+            validate(next)
+            extras.put(key, next)
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "portable"); put("value", extras.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun deleteEarTrainingPack(id: String) = deletePortableRecord("earTrainingPacks", id)
+    fun deleteSetlist(id: String) = deletePortableRecord("setlists", id)
+
+    private fun deletePortableRecord(key: String, id: String) {
+        if (id.isBlank()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val extras = db.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor ->
+                if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject()
+            }
+            val current = extras.optJSONArray(key) ?: JSONArray()
+            val next = JSONArray()
+            for (index in 0 until current.length()) {
+                val record = current.optJSONObject(index) ?: continue
+                if (record.optString("id") != id) next.put(JSONObject(record.toString()))
+            }
+            extras.put(key, next)
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "portable"); put("value", extras.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun saveEarTrainingResult(result: JSONObject): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val extras = db.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor ->
+                if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject()
+            }
+            val history = extras.optJSONArray("earTraining") ?: JSONArray()
+            val next = JSONArray().also { rows ->
+                rows.put(JSONObject(result.toString()))
+                for (index in 0 until history.length()) {
+                    val previous = history.optJSONObject(index) ?: continue
+                    if (previous.optString("id") != result.optString("id")) rows.put(JSONObject(previous.toString()))
+                }
+            }
+            while (next.length() > 100) next.remove(next.length() - 1)
+            extras.put("earTraining", next)
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "portable"); put("value", extras.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            return next.length()
+        } finally { db.endTransaction() }
+    }
+
+    fun savePersonalSong(song: JSONObject) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val extras = db.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor -> if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject() }
+            val current = extras.optJSONArray("personalSongs") ?: JSONArray()
+            val songs = JSONArray()
+            var replaced = false
+            for (index in 0 until current.length()) {
+                val existing = current.optJSONObject(index) ?: continue
+                if (existing.optString("id") == song.optString("id")) {
+                    songs.put(JSONObject(song.toString()))
+                    replaced = true
+                } else songs.put(JSONObject(existing.toString()))
+            }
+            if (!replaced) songs.put(JSONObject(song.toString()))
+            validatePortableSongs(songs)
+            extras.put("personalSongs", songs)
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "portable"); put("value", extras.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun deletePersonalSong(songId: String) {
+        if (songId.isBlank()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val extras = db.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor -> if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject() }
+            val current = extras.optJSONArray("personalSongs") ?: JSONArray()
+            val songs = JSONArray()
+            for (index in 0 until current.length()) {
+                val song = current.optJSONObject(index) ?: continue
+                if (song.optString("id") != songId) songs.put(JSONObject(song.toString()))
+            }
+            extras.put("personalSongs", songs)
+            db.insertWithOnConflict("archive_extras", null, ContentValues().apply { put("key", "portable"); put("value", extras.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     fun customGrooves(): List<JSONObject> {
@@ -521,6 +805,68 @@ class DrumProgressStore(context: Context) : SQLiteOpenHelper(context.application
         return root.toString(2)
     }
 
+    fun cloudState(preferredBpm: Int): JSONObject {
+        val archive = JSONObject(exportArchive(preferredBpm))
+        val completed = JSONArray()
+        val completionDates = JSONObject()
+        completedLessons().forEach { id ->
+            completed.put(id)
+            completionDates.put(id, completedAt(id))
+        }
+        val sessions = archive.optJSONArray("practiceSessions") ?: JSONArray()
+        val extras = readableDatabase.rawQuery("SELECT value FROM archive_extras WHERE key='portable'", null).use { cursor -> if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else JSONObject() }
+        val practiceDates = sortedSetOf<String>()
+        val savedPracticeDates = extras.optJSONArray("practiceDates")
+        if (savedPracticeDates != null) for (index in 0 until savedPracticeDates.length()) {
+            savedPracticeDates.optString(index).takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }?.let(practiceDates::add)
+        }
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        for (index in 0 until sessions.length()) {
+            val playedAt = sessions.optJSONObject(index)?.optString("playedAt") ?: continue
+            runCatching { dateFormat.format(Date.from(Instant.parse(playedAt))) }.getOrNull()?.let(practiceDates::add)
+        }
+        val rawTrainer = extras.optJSONObject("trainerPractice") ?: JSONObject()
+        val trainer = JSONObject().put("version", 2)
+        val cloudRounds = JSONArray()
+        val rounds = rawTrainer.optJSONArray("rounds") ?: JSONArray()
+        for (index in 0 until rounds.length()) {
+            val round = rounds.optJSONObject(index) ?: continue
+            val safe = JSONObject()
+            listOf("id", "patternId", "patternName", "bpm", "playedAt", "mode", "source", "ratings", "repetitions", "summaryOnly", "voicePractice", "adaptation")
+                .forEach { key -> if (round.has(key)) safe.put(key, round.get(key)) }
+            round.optJSONObject("result")?.let { result ->
+                val safeResult = JSONObject()
+                listOf("id", "patternId", "patternName", "bpm", "playedAt", "score", "accuracy", "great", "good", "miss", "extra", "maxCombo")
+                    .forEach { key -> if (result.has(key)) safeResult.put(key, result.get(key)) }
+                safe.put("result", safeResult)
+            }
+            if (safe.optString("id").isNotBlank()) cloudRounds.put(safe)
+        }
+        trainer.put("rounds", cloudRounds)
+        listOf("routine", "cueSequences", "coachFeedback").forEach { key -> if (rawTrainer.has(key)) trainer.put(key, rawTrainer.get(key)) }
+        val progress = JSONObject()
+            .put("version", 1)
+            .put("completedLessons", completed)
+            .put("lessonCompletedAt", completionDates)
+            .put("sessions", sessions)
+            .put("bestScores", archive.optJSONObject("bestScores") ?: JSONObject())
+            .put("practiceDates", JSONArray(practiceDates.toList()))
+            .put("settings", JSONObject().put("sound", true).put("preferredBpm", preferredBpm.coerceIn(40, 200)))
+        val cloudState = JSONObject().put("version", 1).put("progress", progress).put("trainer", trainer)
+        val earHistory = extras.optJSONArray("earTraining")
+        if (earHistory != null && earHistory.length() > 0) {
+            cloudState.put("earTraining", JSONObject().put("version", 1).put("history", JSONArray(earHistory.toString())).put("reviewSchedule", JSONArray()).put("challengePacks", JSONArray()))
+        }
+        val sightData = extras.optJSONObject("sightReading")
+        if (sightData != null) {
+            val cloudSight = JSONObject().put("attempts", JSONArray(sightData.optJSONArray("attempts")?.toString() ?: "[]"))
+                .put("templates", JSONArray(sightData.optJSONArray("templates")?.toString() ?: "[]"))
+            sightData.optJSONObject("goal")?.let { cloudSight.put("goal", JSONObject(it.toString())) }
+            cloudState.put("sightReading", cloudSight)
+        }
+        return cloudState
+    }
+
     fun mergeArchive(review: AndroidArchiveReview) {
         val db = writableDatabase
         db.beginTransaction()
@@ -539,10 +885,12 @@ class DrumProgressStore(context: Context) : SQLiteOpenHelper(context.application
                 val incoming = review.passthrough.get(key)
                 val merged = when (key) {
                     "earTraining" -> mergePortableArray(previous.optJSONArray(key), incoming as? JSONArray, 100, incomingWins = true)
+                    "earTrainingPacks", "setlists" -> mergePortableArray(previous.optJSONArray(key), incoming as? JSONArray, 100, incomingWins = true)
                     "personalSongs" -> mergePortableArray(previous.optJSONArray(key), incoming as? JSONArray, 200, incomingWins = false)
                     "customGrooves" -> mergePortableArray(previous.optJSONArray(key), incoming as? JSONArray, 100, incomingWins = false)
                     "trainerPractice" -> if (incoming is JSONObject) mergeTrainerPractice(previous.optJSONObject(key), incoming) else incoming
                     "sightReading" -> if (incoming is JSONObject) mergeSightReading(previous.optJSONObject(key), incoming) else incoming
+                    "practiceDates" -> if (incoming is JSONArray) mergePracticeDates(previous.optJSONArray(key), incoming) else incoming
                     else -> incoming
                 }
                 previous.put(key, merged)

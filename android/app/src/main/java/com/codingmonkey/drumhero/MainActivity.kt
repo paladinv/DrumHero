@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -92,7 +94,7 @@ import kotlin.math.roundToInt
 
 private val Teal = Color(0xFF166456)
 private val Paper = Color(0xFFF7F5EF)
-private val Voices = listOf("kick", "snare", "hihat", "tom", "crash")
+internal val Voices = listOf("kick", "snare", "hihat", "tom", "crash")
 private val VoiceNames = mapOf("kick" to "Kick", "snare" to "Snare", "hihat" to "Hi-hat", "tom" to "Tom", "crash" to "Crash")
 
 private fun formatPracticeReminderTime(context: Context, hour: Int, minute: Int): String {
@@ -105,8 +107,8 @@ private fun formatPracticeReminderTime(context: Context, hour: Int, minute: Int)
     return DateFormat.getTimeFormat(context).format(time.time)
 }
 
-private data class PatternHit(val step: Int, val voice: String, val accent: Boolean)
-private data class DrumPattern(
+internal data class PatternHit(val step: Int, val voice: String, val accent: Boolean)
+internal data class DrumPattern(
     val id: String,
     val name: String,
     val level: String,
@@ -194,16 +196,27 @@ private fun DrumHeroApp() {
     val micInput = remember(context) { AndroidMicInput(context) }
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
+    var moreTool by remember { mutableStateOf("") }
     var completed by remember { mutableStateOf(emptySet<String>()) }
     var recentSessions by remember { mutableStateOf(emptyList<AndroidPracticeSession>()) }
     var trainerRoundCount by remember { mutableIntStateOf(0) }
     var personalSongs by remember { mutableStateOf(emptyList<JSONObject>()) }
+    val sightRepertoire = remember(personalSongs) { portableSongSightPatterns(personalSongs) }
     var customGroovePatterns by remember { mutableStateOf(emptyList<DrumPattern>()) }
     var requestedSongPattern by remember { mutableStateOf<DrumPattern?>(null) }
+    var requestedTrainerBpm by remember { mutableIntStateOf(80) }
+    var requestedTrainerRepetitions by remember { mutableIntStateOf(4) }
+    var requestedPatternRequestId by remember { mutableIntStateOf(0) }
+    var activeSetlist by remember { mutableStateOf<JSONObject?>(null) }
+    var activeSetlistIndex by remember { mutableIntStateOf(0) }
+    var pendingSetlistCompletion by remember { mutableStateOf(false) }
+    var expectedSetlistPatternId by remember { mutableStateOf("") }
     var preferredBpm by remember { mutableIntStateOf(80) }
     var practiceReminder by remember(context) { mutableStateOf(readLocalPracticeReminder(context)) }
     var archiveMessage by remember { mutableStateOf("") }
     var pendingArchiveReview by remember { mutableStateOf<AndroidArchiveReview?>(null) }
+    var pendingLocalBackupReview by remember { mutableStateOf<AndroidLocalBackupReview?>(null) }
+    var pendingRecordingExport by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(progressStore) {
         val snapshot = withContext(Dispatchers.IO) { Triple(progressStore.completedLessons(), progressStore.recentSessions(), progressStore.preferredBpm()) }
         completed = snapshot.first
@@ -241,6 +254,55 @@ private fun DrumHeroApp() {
             } catch (error: Exception) { "Could not import the learning archive: ${error.localizedMessage ?: "file is unsupported"}" }
         }
     }
+    val exportLocalBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            archiveMessage = "Creating a full local backup…"
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("The selected file could not be opened for writing.")
+                    output.use { writeAndroidLocalBackup(it, context, progressStore, preferredBpm) }
+                }
+                archiveMessage = "Full local backup exported with supported progress, songs, setlists, ear-training packs, and saved recordings."
+            } catch (error: Exception) { archiveMessage = "Could not export the full local backup: ${error.localizedMessage ?: "file write failed"}" }
+        }
+    }
+    val importLocalBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            pendingLocalBackupReview?.let(::discardAndroidLocalBackup)
+            pendingLocalBackupReview = null
+            archiveMessage = "Reviewing the full local backup…"
+            try {
+                val review = withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: error("The selected file could not be opened.")
+                    input.use {
+                        readAndroidLocalBackup(
+                            it,
+                            context,
+                            content?.first?.map { row -> row.optString("id") }?.toSet().orEmpty(),
+                            content?.second?.map { it.id }?.toSet().orEmpty() + customGroovePatterns.map { it.id } + portableSongPatternIds(JSONArray(personalSongs)),
+                        )
+                    }
+                }
+                pendingLocalBackupReview = review
+                archiveMessage = "Full local backup is ready for review. Nothing has been merged yet."
+            } catch (error: Exception) { archiveMessage = "Could not review the full local backup: ${error.localizedMessage ?: "file is unsupported"}" }
+        }
+    }
+    val exportRecording = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        val selected = pendingRecordingExport
+        pendingRecordingExport = null
+        if (uri != null && selected != null) scope.launch {
+            archiveMessage = try {
+                val source = recordingFile(context, selected.optString("id")) ?: error("The recording file name is invalid.")
+                withContext(Dispatchers.IO) {
+                    require(source.isFile) { "The recording audio file is missing." }
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("The selected file could not be opened for writing.")
+                    source.inputStream().buffered().use { input -> output.buffered().use { target -> input.copyTo(target) } }
+                }
+                "Exported ‘${selected.optString("title", "practice take")}’ as an audio file."
+            } catch (error: Exception) { "Could not export recording: ${error.localizedMessage ?: "file write failed"}" }
+        }
+    }
     val reminderPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             practiceReminder = practiceReminder.copy(enabled = true)
@@ -269,8 +331,56 @@ private fun DrumHeroApp() {
             }
         }
     }
-    LaunchedEffect(tab) {
-        if (tab !in 3..4) {
+    val mergePendingLocalBackup: () -> Unit = {
+        val review = pendingLocalBackupReview
+        if (review != null) scope.launch {
+            archiveMessage = "Merging the reviewed full local backup…"
+            try {
+                val restoredRecordings = withContext(Dispatchers.IO) {
+                    progressStore.mergeArchive(review.archive)
+                    restoreAndroidLocalBackup(context, progressStore, review)
+                }
+                completed = withContext(Dispatchers.IO) { progressStore.completedLessons() }
+                recentSessions = withContext(Dispatchers.IO) { progressStore.recentSessions() }
+                preferredBpm = withContext(Dispatchers.IO) { progressStore.preferredBpm() }
+                trainerRoundCount = withContext(Dispatchers.IO) { progressStore.trainerRoundCount() }
+                personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
+                customGroovePatterns = importedCustomGroovePatterns(withContext(Dispatchers.IO) { progressStore.customGrooves() })
+                practiceReminder = readLocalPracticeReminder(context)
+                val reminderNote = if (review.settings.optJSONObject("practiceReminder")?.optBoolean("enabled") == true && !practiceReminder.enabled) {
+                    " The saved reminder time was restored, but notifications are not allowed, so the reminder remains off."
+                } else ""
+                archiveMessage = "Restored supported progress, ${review.archive.passthrough.optJSONArray("personalSongs")?.length() ?: 0} song charts, ${review.archive.passthrough.optJSONArray("setlists")?.length() ?: 0} setlists, ${review.archive.passthrough.optJSONArray("earTrainingPacks")?.length() ?: 0} ear-training packs, and $restoredRecordings audio takes. Existing records were merged.$reminderNote"
+                pendingLocalBackupReview = null
+            } catch (error: Exception) {
+                archiveMessage = "Could not restore the full local backup: ${error.localizedMessage ?: "restore failed"}"
+            }
+        }
+    }
+    val launchSetlistEntry: (JSONObject, Int) -> Unit = { setlist, index ->
+        val entries = setlist.optJSONArray("entries")
+        val entry = entries?.optJSONObject(index)
+        val pattern = entry?.let { resolveSetlistEntry(personalSongs, it) }
+        if (entry == null || pattern == null) {
+            archiveMessage = "This setlist score is unavailable. Restore its personal song chart before continuing."
+            moreTool = "setlists"
+            tab = 4
+        } else {
+            activeSetlist = JSONObject(setlist.toString())
+            activeSetlistIndex = index
+            expectedSetlistPatternId = pattern.id
+            pendingSetlistCompletion = true
+            requestedSongPattern = pattern
+            requestedTrainerBpm = entry.optInt("bpm", pattern.bpm).coerceIn(40, 200)
+            requestedTrainerRepetitions = entry.optInt("repetitions", 4).coerceIn(1, 16)
+            requestedPatternRequestId += 1
+            moreTool = "setlists"
+            tab = 3
+        }
+    }
+    val confirmLocalBackup: () -> Unit = mergePendingLocalBackup
+    LaunchedEffect(tab, moreTool) {
+        if (tab != 3 && !(tab == 4 && moreTool == "sight")) {
             midiInput.clearListeners()
             midiInput.disconnect()
             micInput.stop()
@@ -283,8 +393,8 @@ private fun DrumHeroApp() {
             topBar = { TopAppBar(title = { Text("Drum Hero", fontWeight = FontWeight.Bold) }) },
             bottomBar = {
                 NavigationBar {
-                    listOf("Home", "Learn", "Songs", "Trainer", "Sight", "Progress").forEachIndexed { index, label ->
-                        NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Text(listOf("⌂", "▤", "♫", "◉", "𝄞", "▥")[index]) }, label = { Text(label) })
+                    listOf("Home", "Learn", "Songs", "Trainer", "More", "Progress").forEachIndexed { index, label ->
+                        NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Text(listOf("⌂", "▤", "♫", "◉", "⋯", "▥")[index]) }, label = { Text(label) })
                     }
                 }
             }
@@ -295,22 +405,93 @@ private fun DrumHeroApp() {
                         completed = completed + id
                         scope.launch(Dispatchers.IO) { progressStore.completeLesson(id) }
                     } else ErrorScreen()
-                    2 -> SongLibraryScreen(personalSongs, onOpenProgress = { tab = 5 }) { pattern -> requestedSongPattern = pattern; tab = 3 }
-                    3 -> if (content != null) PracticeScreen(listOfNotNull(requestedSongPattern) + customGroovePatterns + content.second, recentSessions, drumSounds, midiInput, micInput, progressStore, requestedSongPattern?.id) { session, trainerRound ->
+                    2 -> SongLibraryScreen(
+                        songs = personalSongs,
+                        onOpenProgress = { tab = 5 },
+                        onPracticeBar = { pattern -> requestedSongPattern = pattern; requestedTrainerBpm = pattern.bpm; requestedTrainerRepetitions = 4; requestedPatternRequestId += 1; tab = 3 },
+                        onSaveSong = { song ->
+                            withContext(Dispatchers.IO) { progressStore.savePersonalSong(song) }
+                            personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
+                            archiveMessage = "Saved ${song.optString("title", "song")} to this device."
+                        },
+                        onDeleteSong = { songId ->
+                            withContext(Dispatchers.IO) { progressStore.deletePersonalSong(songId) }
+                            personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
+                            archiveMessage = "Deleted the personal song from this device."
+                        },
+                    )
+                    3 -> if (content != null) PracticeScreen(listOfNotNull(requestedSongPattern) + customGroovePatterns + content.second, recentSessions, drumSounds, midiInput, micInput, progressStore, requestedSongPattern?.id, requestedPatternRequestId, requestedTrainerBpm, requestedTrainerRepetitions) { session, trainerRound ->
                         recentSessions = (listOf(session) + recentSessions.filterNot { it.id == session.id }).take(50)
                         scope.launch {
                             val count = withContext(Dispatchers.IO) { progressStore.saveSession(session); progressStore.saveTrainerRound(trainerRound) }
                             trainerRoundCount = count
                         }
+                        if (pendingSetlistCompletion && session.patternId == expectedSetlistPatternId) {
+                            pendingSetlistCompletion = false
+                            val total = activeSetlist?.optJSONArray("entries")?.length() ?: 0
+                            activeSetlistIndex = (activeSetlistIndex + 1).coerceAtMost(total)
+                            moreTool = "setlists"
+                            tab = 4
+                            archiveMessage = if (activeSetlistIndex >= total) "Setlist rehearsal complete. Review the last score or start another run." else "Score saved. Continue the setlist when you are ready for the next part."
+                        }
                     } else ErrorScreen()
-                    4 -> SightReadingScreen(drumSounds, midiInput, progressStore) { attempt ->
-                        scope.launch(Dispatchers.IO) { progressStore.saveSightReadingAttempt(attempt) }
+                    4 -> when (moreTool) {
+                        "ear" -> AndroidEarTrainingScreen((customGroovePatterns + content?.second.orEmpty()).distinctBy { it.id }, progressStore, drumSounds) { moreTool = "" }
+                        "sight" -> SightReadingScreen(
+                            drumSounds = drumSounds,
+                            midiInput = midiInput,
+                            progressStore = progressStore,
+                            repertoirePatterns = sightRepertoire,
+                            onBack = { moreTool = "" },
+                            onAttemptSaved = { attempt -> scope.launch(Dispatchers.IO) { progressStore.saveSightReadingAttempt(attempt) } },
+                        )
+                        "setlists" -> AndroidSetlistsScreen(
+                            songs = personalSongs,
+                            store = progressStore,
+                            onBack = { moreTool = "" },
+                            activeSetlistId = activeSetlist?.optString("id"),
+                            activeIndex = activeSetlistIndex,
+                            onStart = { setlist -> launchSetlistEntry(setlist, 0) },
+                            onContinue = launchSetlistEntry,
+                            onStop = { activeSetlist = null; activeSetlistIndex = 0; pendingSetlistCompletion = false; expectedSetlistPatternId = "" },
+                            onPracticeEntry = { pattern, bpm, repetitions ->
+                                activeSetlist = null; pendingSetlistCompletion = false; expectedSetlistPatternId = ""
+                                requestedSongPattern = pattern; requestedTrainerBpm = bpm; requestedTrainerRepetitions = repetitions
+                                requestedPatternRequestId += 1; tab = 3
+                            },
+                        )
+                        "recordings" -> AndroidRecordingsScreen(progressStore, { recording ->
+                            pendingRecordingExport = JSONObject(recording.toString())
+                            exportRecording.launch("${recording.optString("title", "drum-hero-take")}.m4a")
+                        }) { moreTool = "" }
+                        else -> MoreToolsHomeScreen { moreTool = it }
                     }
-                    5 -> ProgressScreen(completed.size, recentSessions, trainerRoundCount, archiveMessage, pendingArchiveReview, practiceReminder,
+                    5 -> ProgressScreen(completed.size, recentSessions, trainerRoundCount, archiveMessage, pendingArchiveReview, pendingLocalBackupReview, practiceReminder,
+                        preferredBpm = preferredBpm,
+                        progressStore = progressStore,
+                        lessonIds = content?.first?.map { it.optString("id") }?.filter(String::isNotBlank)?.toSet().orEmpty(),
+                        patternIds = content?.second?.map { it.id }?.toSet().orEmpty() + customGroovePatterns.map { it.id } + portableSongPatternIds(JSONArray(personalSongs)),
+                        onCloudMerged = {
+                            completed = withContext(Dispatchers.IO) { progressStore.completedLessons() }
+                            recentSessions = withContext(Dispatchers.IO) { progressStore.recentSessions() }
+                            preferredBpm = withContext(Dispatchers.IO) { progressStore.preferredBpm() }
+                            trainerRoundCount = withContext(Dispatchers.IO) { progressStore.trainerRoundCount() }
+                            personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
+                            customGroovePatterns = importedCustomGroovePatterns(withContext(Dispatchers.IO) { progressStore.customGrooves() })
+                        },
                         onExport = { exportArchive.launch("drum-hero-learning-archive-${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())}.json") },
                         onImport = { importArchive.launch(arrayOf("application/json", "text/json")) },
                         onConfirmImport = mergePendingArchive,
                         onCancelImport = { pendingArchiveReview = null; archiveMessage = "Import cancelled. No archive data was merged." },
+                        onExportLocalBackup = { exportLocalBackup.launch("drum-hero-android-backup-${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())}.zip") },
+                        onImportLocalBackup = { importLocalBackup.launch(arrayOf("application/zip", "application/octet-stream")) },
+                        onConfirmLocalBackup = confirmLocalBackup,
+                        onCancelLocalBackup = {
+                            val review = pendingLocalBackupReview
+                            pendingLocalBackupReview = null
+                            if (review != null) scope.launch(Dispatchers.IO) { discardAndroidLocalBackup(review) }
+                            archiveMessage = "Full backup restore cancelled. No backup data was merged."
+                        },
                         onReminderEnabledChange = { enabled ->
                             if (!enabled) {
                                 practiceReminder = practiceReminder.copy(enabled = false)
@@ -353,9 +534,10 @@ private fun HomeScreen(completed: Int, total: Int, practice: () -> Unit) {
     }
 }
 
-private fun portableSongBarPattern(song: JSONObject, section: JSONObject, part: JSONObject, bar: Int): DrumPattern? {
+internal fun portableSongBarPattern(song: JSONObject, section: JSONObject, part: JSONObject, bar: Int): DrumPattern? {
     val meter = part.optString("meter").ifBlank { section.optString("meter").ifBlank { song.optString("meter", "4/4") } }
-    val beats = meter.substringBefore('/').toIntOrNull()?.coerceIn(1, 12) ?: 4
+    val totalBeats = part.optDouble("beats", 4.0).coerceIn(0.25, 256.0)
+    val beats = portableSongMeterBeats(meter, totalBeats)
     val subdivision = part.optInt("subdivision", 16).takeIf { it in setOf(4, 8, 12, 16, 20) } ?: 16
     val stepsPerBar = (beats * subdivision / 4.0).roundToInt().coerceAtLeast(1)
     val hits = part.optJSONArray("hits") ?: return null
@@ -389,13 +571,49 @@ private fun portableSongBarPattern(song: JSONObject, section: JSONObject, part: 
         name = "${song.optString("title", "Imported song")} · ${section.optString("name", "Section")} · ${part.optString("name", "Part")} · Bar ${bar + 1}",
         level = song.optString("difficulty", "Beginner"),
         description = "Imported song notation · ${section.optString("name", "Section")} · ${part.optString("name", "Part")} · bar ${bar + 1}. Voices outside the five-pad Trainer are mapped to the closest available pad for scoring.",
-        beats = beats.toDouble(), subdivision = subdivision, bpm = bpm, meter = meter, hits = notes,
+        beats = beats, subdivision = subdivision, bpm = bpm, meter = meter, hits = notes,
     )
 }
 
+internal fun portableSongSightPatterns(songs: List<JSONObject>): List<DrumPattern> = songs.flatMap { song ->
+    val sections = song.optJSONArray("sections") ?: return@flatMap emptyList()
+    buildList {
+        for (sectionIndex in 0 until sections.length()) {
+            val section = sections.optJSONObject(sectionIndex) ?: continue
+            val parts = section.optJSONArray("parts") ?: continue
+            for (partIndex in 0 until parts.length()) {
+                val part = parts.optJSONObject(partIndex) ?: continue
+                val count = portableSongPartBarCount(song, section, part)
+                val first = portableSongBarPattern(song, section, part, 0) ?: continue
+                if (first.meter !in setOf("2/4", "3/4", "4/4", "5/4", "6/8", "7/8", "9/8", "12/8") ||
+                    first.subdivision !in setOf(4, 8, 12, 16) || first.meter.endsWith("/8") && first.subdivision % 8 != 0) continue
+                val bars = (0 until count).mapNotNull { bar -> portableSongBarPattern(song, section, part, bar) }
+                if (bars.size != count) continue
+                val hits = bars.flatMapIndexed { bar, pattern -> pattern.hits.map { it.copy(step = it.step + bar * first.steps) } }
+                if (hits.isEmpty()) continue
+                val stableId = UUID.nameUUIDFromBytes("${song.optString("id")}|${section.optString("id")}|${part.optString("id")}".toByteArray(Charsets.UTF_8))
+                add(first.copy(
+                    id = "song-sight-$stableId",
+                    name = "${song.optString("title", "Imported song")} · ${section.optString("name", "Section")} · ${part.optString("name", "Part")}",
+                    description = "Contiguous excerpt from your personal song chart.",
+                    beats = first.beats * count,
+                    hits = hits,
+                ))
+            }
+        }
+    }
+}.take(80)
+
 @Composable
-private fun SongLibraryScreen(songs: List<JSONObject>, onOpenProgress: () -> Unit, onPracticeBar: (DrumPattern) -> Unit) {
+private fun SongLibraryScreen(
+    songs: List<JSONObject>,
+    onOpenProgress: () -> Unit,
+    onPracticeBar: (DrumPattern) -> Unit,
+    onSaveSong: suspend (JSONObject) -> Unit,
+    onDeleteSong: suspend (String) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
+    var editingSong by remember { mutableStateOf<JSONObject?>(null) }
     val filtered = remember(songs, query) {
         songs.filter { song ->
             val searchable = "${song.optString("title")} ${song.optString("artist")} ${song.optString("tags")}".lowercase(Locale.ROOT)
@@ -405,9 +623,10 @@ private fun SongLibraryScreen(songs: List<JSONObject>, onOpenProgress: () -> Uni
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Song Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("Your imported song charts stay on this device. Read the notation first, then send a bar to Trainer for a focused repetition.", color = Color.DarkGray)
+            Text("Create or edit personal charts on this device. Read the notation, then send a bar to Trainer for a focused repetition.", color = Color.DarkGray)
             Text("Trainer scoring uses five core drum voices. Other imported voices are mapped to the closest available pad for practice; the original chart remains unchanged.", fontSize = 12.sp, color = Teal)
             OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Search songs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(onClick = { editingSong = newAndroidSong() }) { Text("Create a song") }
         }
         if (filtered.isEmpty()) {
             item {
@@ -428,6 +647,7 @@ private fun SongLibraryScreen(songs: List<JSONObject>, onOpenProgress: () -> Uni
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(song.optString("title", "Untitled song"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(listOf(song.optString("artist"), "${song.optInt("bpm", 80)} BPM", song.optString("meter", "4/4"), song.optString("difficulty", "Beginner")).filter(String::isNotBlank).joinToString(" · "), color = Teal)
+                    Button(onClick = { editingSong = JSONObject(song.toString()) }) { Text("Edit arrangement") }
                     Button(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide score" else "Read score") }
                     if (expanded) {
                         val sections = song.optJSONArray("sections") ?: JSONArray()
@@ -457,6 +677,15 @@ private fun SongLibraryScreen(songs: List<JSONObject>, onOpenProgress: () -> Uni
             }
         }
     }
+    editingSong?.let { song ->
+        SongEditorDialog(
+            song = song,
+            existing = songs.any { it.optString("id") == song.optString("id") },
+            onSave = onSaveSong,
+            onDelete = onDeleteSong,
+            onDismiss = { editingSong = null },
+        )
+    }
 }
 
 @Composable
@@ -481,7 +710,7 @@ private fun LearnScreen(lessons: List<JSONObject>, completed: List<String>, onCo
 }
 
 @Composable
-private fun PracticeScreen(patterns: List<DrumPattern>, recentScores: List<AndroidPracticeSession>, drumSounds: DrumSounds, midiInput: AndroidMidiInput, micInput: AndroidMicInput, progressStore: DrumProgressStore, requestedPatternId: String?, onResult: (AndroidPracticeSession, JSONObject) -> Unit) {
+private fun PracticeScreen(patterns: List<DrumPattern>, recentScores: List<AndroidPracticeSession>, drumSounds: DrumSounds, midiInput: AndroidMidiInput, micInput: AndroidMicInput, progressStore: DrumProgressStore, requestedPatternId: String?, requestedPatternRequestId: Int, requestedBpm: Int, requestedRepetitions: Int, onResult: (AndroidPracticeSession, JSONObject) -> Unit) {
     val context = LocalContext.current
     var patternIndex by remember { mutableIntStateOf(0) }
     val pattern = patterns.getOrNull(patternIndex)
@@ -540,11 +769,12 @@ private fun PracticeScreen(patterns: List<DrumPattern>, recentScores: List<Andro
     val midiCalibrationOffsets = remember { mutableStateListOf<Double>() }
     var midiCalibrationMessage by remember { mutableStateOf("") }
     val practiceScope = rememberCoroutineScope()
-    LaunchedEffect(requestedPatternId) {
+    LaunchedEffect(requestedPatternId, requestedPatternRequestId) {
         val requestedIndex = requestedPatternId?.let { id -> patterns.indexOfFirst { it.id == id } } ?: -1
         if (requestedIndex >= 0) {
             patternIndex = requestedIndex
-            bpm = patterns[requestedIndex].bpm
+            bpm = requestedBpm.coerceIn(40, 200)
+            repetitions = requestedRepetitions.coerceIn(1, 16)
             focusVoice = ""
         }
     }
@@ -829,8 +1059,10 @@ private fun PracticeScreen(patterns: List<DrumPattern>, recentScores: List<Andro
 }
 
 @Composable
-private fun RhythmStaff(pattern: DrumPattern, currentStep: Int, bar: Int, modifier: Modifier = Modifier) {
+internal fun RhythmStaff(pattern: DrumPattern, currentStep: Int, bar: Int, modifier: Modifier = Modifier, onStepClick: ((Int) -> Unit)? = null) {
     val staff = Color(0xFF384046)
+    val stepCount = pattern.steps.coerceAtLeast(1)
+    val editStep = onStepClick
     val notePositions = mapOf("crash" to 18f, "hihat" to 30f, "tom" to 54f, "snare" to 78f, "kick" to 102f)
     val accessibleScore = buildString {
         append("Bar ${bar + 1} drum staff. ")
@@ -840,8 +1072,15 @@ private fun RhythmStaff(pattern: DrumPattern, currentStep: Int, bar: Int, modifi
     }
     Column(modifier.semantics(mergeDescendants = true) { contentDescription = accessibleScore }.background(Color.White, RoundedCornerShape(12.dp)).padding(6.dp)) {
         Text("Bar ${bar + 1}", fontSize = 11.sp, color = Teal, fontWeight = FontWeight.Bold)
-        Canvas(Modifier.fillMaxSize()) {
-            val stepWidth = size.width / pattern.steps.coerceAtLeast(1)
+        val canvasModifier = Modifier.fillMaxSize().then(
+            if (editStep == null) Modifier else Modifier.pointerInput(stepCount, editStep) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) editStep((offset.x / size.width * stepCount).toInt().coerceIn(0, stepCount - 1))
+                }
+            },
+        )
+        Canvas(canvasModifier) {
+            val stepWidth = size.width / stepCount
             for (line in 0..4) {
                 val y = 16.dp.toPx() + line * 22.dp.toPx()
                 drawLine(staff, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
@@ -879,7 +1118,30 @@ private fun RhythmStaff(pattern: DrumPattern, currentStep: Int, bar: Int, modifi
 }
 
 @Composable
-private fun ProgressScreen(completed: Int, recent: List<AndroidPracticeSession>, trainerRoundCount: Int, archiveMessage: String, pendingArchiveReview: AndroidArchiveReview?, reminder: LocalPracticeReminder, onExport: () -> Unit, onImport: () -> Unit, onConfirmImport: () -> Unit, onCancelImport: () -> Unit, onReminderEnabledChange: (Boolean) -> Unit, onReminderTimeChange: (Int, Int) -> Unit) {
+private fun ProgressScreen(
+    completed: Int,
+    recent: List<AndroidPracticeSession>,
+    trainerRoundCount: Int,
+    archiveMessage: String,
+    pendingArchiveReview: AndroidArchiveReview?,
+    pendingLocalBackupReview: AndroidLocalBackupReview?,
+    reminder: LocalPracticeReminder,
+    preferredBpm: Int,
+    progressStore: DrumProgressStore,
+    lessonIds: Set<String>,
+    patternIds: Set<String>,
+    onCloudMerged: suspend () -> Unit,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onConfirmImport: () -> Unit,
+    onCancelImport: () -> Unit,
+    onExportLocalBackup: () -> Unit,
+    onImportLocalBackup: () -> Unit,
+    onConfirmLocalBackup: () -> Unit,
+    onCancelLocalBackup: () -> Unit,
+    onReminderEnabledChange: (Boolean) -> Unit,
+    onReminderTimeChange: (Int, Int) -> Unit,
+) {
     val context = LocalContext.current
     val reminderTime = formatPracticeReminderTime(context, reminder.hour, reminder.minute)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -909,6 +1171,16 @@ private fun ProgressScreen(completed: Int, recent: List<AndroidPracticeSession>,
             Button(onClick = onExport) { Text("Export learning archive") }
             Button(onClick = onImport) { Text("Import archive") }
         }
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Full local backup", fontWeight = FontWeight.Bold)
+                Text("Includes supported progress and personal content plus saved recording audio. Restore merges with this device and keeps recordings local unless you export a file.", fontSize = 12.sp, color = Color.DarkGray)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onExportLocalBackup) { Text("Export full backup") }
+                    Button(onClick = onImportLocalBackup) { Text("Review backup") }
+                }
+            }
+        }
         pendingArchiveReview?.let { review ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -924,7 +1196,29 @@ private fun ProgressScreen(completed: Int, recent: List<AndroidPracticeSession>,
                 }
             }
         }
+        pendingLocalBackupReview?.let { review ->
+            val archive = review.archive
+            val backupSettings = review.settings
+            val reminderSettings = backupSettings.optJSONObject("practiceReminder")
+            val backupReminder = if (reminderSettings?.optBoolean("enabled") == true) {
+                "on at ${formatPracticeReminderTime(context, reminderSettings.optInt("hour", 19), reminderSettings.optInt("minute", 0))}"
+            } else "off"
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Review full local backup", fontWeight = FontWeight.Bold)
+                    Text("${archive.completedLessons.size} lesson records · ${archive.sessions.size} practice rounds · ${archive.bestScores.size} best scores · ${archive.passthrough.optJSONArray("personalSongs")?.length() ?: 0} personal songs · ${archive.passthrough.optJSONArray("customGrooves")?.length() ?: 0} grooves")
+                    Text("${archive.passthrough.optJSONArray("setlists")?.length() ?: 0} setlists · ${archive.passthrough.optJSONArray("earTrainingPacks")?.length() ?: 0} ear-training packs · ${review.recordings.size} audio takes", fontWeight = FontWeight.SemiBold)
+                    Text("${backupSettings.optJSONArray("trainerFavoriteIds")?.length() ?: 0} Trainer favorites · reminder $backupReminder")
+                    Text("Restore merges supported progress, adds recordings without overwriting existing takes, and restores Trainer favorites and the reminder time. If notifications are not allowed, the reminder stays off until enabled in Progress. Audio is never uploaded.", fontSize = 12.sp, color = Color.DarkGray)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onConfirmLocalBackup) { Text("Restore backup") }
+                        Button(onClick = onCancelLocalBackup) { Text("Cancel") }
+                    }
+                }
+            }
+        }
         if (archiveMessage.isNotBlank()) Text(archiveMessage, fontSize = 12.sp, color = Teal, modifier = Modifier.semantics { contentDescription = archiveMessage })
+        AndroidPracticeCloudPanel(progressStore, preferredBpm, lessonIds, patternIds, onCloudMerged)
         HorizontalDivider()
         recent.take(15).forEach { session -> Text("${session.patternName} · ${session.accuracy}% accuracy · ${session.bpm} BPM · ${session.playedAt.take(10)}", fontSize = 13.sp) }
         if (recent.isEmpty()) Text("Your scores will appear here after a practice round.", color = Color.DarkGray)

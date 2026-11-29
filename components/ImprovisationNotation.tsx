@@ -19,7 +19,7 @@ export function ImprovisationNotation({ settings, drummerSettings, position, hit
   teacherAnnotations?: TeacherAnnotation[];
 }) {
   const { t } = useLocalization();
-  const phrase = position.phase === "complete" && completedTake ? Math.max(0, completedTake.phrases - 1) : position.phrase;
+  const phrase = position.phase === "complete" && completedTake ? Math.max(0, Math.min(completedTake.phrases - 1, position.phrase)) : position.phrase;
   const displaySettings = position.phase === "complete" && completedTake ? completedTake.settings : settings;
   const phraseSettings = improvisationPhraseSettings(displaySettings, phrase);
   const displayDrummerSettings = position.phase === "complete" && completedTake

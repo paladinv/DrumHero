@@ -1,11 +1,19 @@
-import type { Instrument, PracticePattern } from "./types";
+import type { PracticePattern, TrainerVoice } from "./types";
 
-const DRUM_MAP: Record<Instrument, { midi: number; step: string; octave: number; sound: string }> = {
+const DRUM_MAP: Record<TrainerVoice, { midi: number; step: string; octave: number; sound: string }> = {
   kick: { midi: 36, step: "F", octave: 4, sound: "percussion.bass-drum" },
   snare: { midi: 38, step: "C", octave: 5, sound: "percussion.snare-drum" },
   hihat: { midi: 42, step: "G", octave: 5, sound: "percussion.cymbal" },
-  tom: { midi: 50, step: "A", octave: 4, sound: "percussion.tom-tom" },
+  openhat: { midi: 46, step: "A", octave: 5, sound: "percussion.cymbal" },
+  ride: { midi: 51, step: "C", octave: 6, sound: "percussion.cymbal" },
+  rimshot: { midi: 37, step: "D", octave: 3, sound: "percussion.side-stick" },
+  tomHigh: { midi: 50, step: "D", octave: 5, sound: "percussion.tom-tom" },
+  tom: { midi: 47, step: "A", octave: 4, sound: "percussion.tom-tom" },
+  tomLow: { midi: 43, step: "G", octave: 4, sound: "percussion.tom-tom" },
   crash: { midi: 49, step: "A", octave: 5, sound: "percussion.cymbal" },
+  cowbell: { midi: 56, step: "G", octave: 6, sound: "percussion.cowbell" },
+  shaker: { midi: 82, step: "A", octave: 6, sound: "percussion.shaker" },
+  tambourine: { midi: 54, step: "F", octave: 6, sound: "percussion.tambourine" },
 };
 const XML_ESCAPES: Record<string, string> = { "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" };
 
@@ -60,7 +68,7 @@ export function earPatternToMusicXml(pattern: PracticePattern, meter: string, bp
       if (!hits.length) return `<note><rest/><duration>${stepDuration}</duration><voice>1</voice><type>${tickType}</type>${tuplet}</note>`;
       return hits.map((hit, hitIndex) => {
         const drum = DRUM_MAP[hit.instrument];
-        const notehead = hit.instrument === "hihat" || hit.instrument === "crash" ? "<notehead>x</notehead>" : "";
+        const notehead = ["hihat", "openhat", "ride", "crash", "cowbell", "shaker", "tambourine"].includes(hit.instrument) ? "<notehead>x</notehead>" : "";
         const articulation = hit.articulation ? `<other-articulation>${hit.articulation}</other-articulation>` : "";
         const sticking = hit.sticking ? `<technical><other-technical>${hit.sticking}</other-technical></technical>` : "";
         const articulationMarks = `${hit.accent ? "<accent/>" : ""}${articulation}`;

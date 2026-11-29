@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from "react";
 import { createTrainerPatternFromMidi, trainerMidiPreview, trainerPatternMidi } from "@/lib/trainer-midi";
-import type { Groove, Instrument, PracticePattern } from "@/lib/types";
+import { TRAINER_VOICES, type Groove, type TrainerVoice, type PracticePattern } from "@/lib/types";
 import type { MidiImportPreview } from "@/lib/song-builder-import";
 
-const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const voices: readonly TrainerVoice[] = TRAINER_VOICES;
 
 function safeTitle(filename: string) {
   return filename.replace(/\.(mid|midi)$/i, "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) || "Imported MIDI groove";
@@ -20,7 +20,7 @@ export function TrainerMidiPatternTools({ pattern, bpm, disabled, onImport }: {
   const [preview, setPreview] = useState<MidiImportPreview | null>(null);
   const [name, setName] = useState("");
   const [level, setLevel] = useState<Groove["level"]>("Intermediate");
-  const [mapping, setMapping] = useState<Record<number, Instrument | null>>({});
+  const [mapping, setMapping] = useState<Record<number, TrainerVoice | null>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const usedPitchCount = useMemo(() => Object.values(mapping).filter(Boolean).length, [mapping]);
@@ -47,7 +47,7 @@ export function TrainerMidiPatternTools({ pattern, bpm, disabled, onImport }: {
     setBusy(true);
     try {
       const next = trainerMidiPreview(await file.arrayBuffer(), safeTitle(file.name));
-      const defaults = Object.fromEntries(next.pitches.map(item => [item.note, voices.includes(item.defaultVoice as Instrument) ? item.defaultVoice as Instrument : null]));
+      const defaults = Object.fromEntries(next.pitches.map(item => [item.note, voices.includes(item.defaultVoice as TrainerVoice) ? item.defaultVoice as TrainerVoice : null]));
       setPreview(next);
       setMapping(defaults);
       setName(safeTitle(file.name));
@@ -84,7 +84,7 @@ export function TrainerMidiPatternTools({ pattern, bpm, disabled, onImport }: {
       <label>Pattern name<input maxLength={60} value={name} disabled={disabled} onChange={event => setName(event.target.value)} /></label>
       <label>Difficulty<select value={level} disabled={disabled} onChange={event => setLevel(event.target.value as Groove["level"])}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label>
       <p>{preview.notes.length} note events · {preview.pitches.length} pitches · {preview.tempos[0]?.bpm ?? 80} BPM · {preview.meters[0]?.meter ?? "4/4"}</p>
-      <div className="trainer-midi-pitch-map">{preview.pitches.map(pitch => <label key={pitch.note}>MIDI {pitch.note} · {pitch.count} hit{pitch.count === 1 ? "" : "s"}<select value={mapping[pitch.note] ?? "ignore"} disabled={disabled} onChange={event => setMapping(current => ({ ...current, [pitch.note]: event.target.value === "ignore" ? null : event.target.value as Instrument }))}><option value="ignore">Ignore</option>{voices.map(voice => <option key={voice} value={voice}>{voice}</option>)}</select></label>)}</div>
+      <div className="trainer-midi-pitch-map">{preview.pitches.map(pitch => <label key={pitch.note}>MIDI {pitch.note} · {pitch.count} hit{pitch.count === 1 ? "" : "s"}<select value={mapping[pitch.note] ?? "ignore"} disabled={disabled} onChange={event => setMapping(current => ({ ...current, [pitch.note]: event.target.value === "ignore" ? null : event.target.value as TrainerVoice }))}><option value="ignore">Ignore</option>{voices.map(voice => <option key={voice} value={voice}>{voice}</option>)}</select></label>)}</div>
       <small>{usedPitchCount} pitch mapping{usedPitchCount === 1 ? "" : "s"} included. Tempo and meter changes are not imported into a single Trainer groove.</small>
       <div className="transport"><button type="button" disabled={disabled || !name.trim() || !usedPitchCount} onClick={importPattern}>Add mapped pattern to Trainer</button><button type="button" className="button-secondary" disabled={disabled} onClick={() => setPreview(null)}>Cancel import</button></div>
     </section>}

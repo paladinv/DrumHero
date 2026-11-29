@@ -4,6 +4,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val localProperties = java.util.Properties()
+rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { localProperties.load(it) }
+fun buildConfigLiteral(value: String): String = "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+val supabaseUrl = providers.gradleProperty("DRUM_HERO_SUPABASE_URL").orNull
+    ?: System.getenv("DRUM_HERO_SUPABASE_URL")
+    ?: localProperties.getProperty("DRUM_HERO_SUPABASE_URL")
+    ?: ""
+val supabasePublishableKey = providers.gradleProperty("DRUM_HERO_SUPABASE_PUBLISHABLE_KEY").orNull
+    ?: System.getenv("DRUM_HERO_SUPABASE_PUBLISHABLE_KEY")
+    ?: localProperties.getProperty("DRUM_HERO_SUPABASE_PUBLISHABLE_KEY")
+    ?: ""
+
 android {
     namespace = "com.codingmonkey.drumhero"
     compileSdk = 35
@@ -14,6 +26,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "DRUM_HERO_SUPABASE_URL", buildConfigLiteral(supabaseUrl))
+        buildConfigField("String", "DRUM_HERO_SUPABASE_PUBLISHABLE_KEY", buildConfigLiteral(supabasePublishableKey))
     }
 
     sourceSets["main"].assets.srcDirs("../../shared/mobile/v1", "../../public/audio/drums")
@@ -23,7 +37,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

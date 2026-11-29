@@ -1,4 +1,4 @@
-import { SONG_INSTRUMENTS, type SongInstrument } from "./types";
+import { SONG_INSTRUMENTS, TRAINER_VOICES, type TrainerVoice, type SongInstrument } from "./types";
 import type { CustomSampleLayers } from "./song-builder-samples";
 
 export type DrumEffectsSettings = { room: number; low: number; high: number; compression: number };
@@ -24,6 +24,23 @@ export type DrumAudio = {
 };
 
 export type TrainerClickSound = "hat" | "woodblock" | "beep";
+export type TrainerKitPresetId = "studio" | "alternate" | "custom";
+export type TrainerVoiceLevels = Record<TrainerVoice, number>;
+export const DEFAULT_TRAINER_VOICE_LEVELS: TrainerVoiceLevels = { kick: 82, snare: 82, hihat: 82, openhat: 82, ride: 82, rimshot: 82, tomHigh: 82, tom: 82, tomLow: 82, crash: 82, cowbell: 82, shaker: 82, tambourine: 82 };
+
+export function trainerKitMix(preset: TrainerKitPresetId, voiceLevels: TrainerVoiceLevels, customVoices: readonly TrainerVoice[] = []): DrumMixSettings {
+  const lastTake: Record<TrainerVoice, number> = { kick: 3, snare: 2, hihat: 3, openhat: 0, ride: 3, rimshot: 2, tomHigh: 2, tom: 2, tomLow: 2, crash: 3, cowbell: 3, shaker: 3, tambourine: 3 };
+  const sampleIndex = { ...DEFAULT_DRUM_MIX.sampleIndex };
+  const levels = { ...DEFAULT_DRUM_MIX.levels };
+  const pitch = { ...DEFAULT_DRUM_MIX.pitch, tomHigh: 3, tomLow: -4 };
+  for (const voice of TRAINER_VOICES) {
+    sampleIndex[voice] = preset === "custom" && customVoices.includes(voice)
+      ? -1
+      : preset === "alternate" ? lastTake[voice] : 0;
+    levels[voice] = Math.max(0, Math.min(100, voiceLevels[voice])) / 100;
+  }
+  return { ...DEFAULT_DRUM_MIX, sampleIndex, levels, pitch };
+}
 
 export type DrumMixSettings = {
   levels: Record<SongInstrument, number>;
@@ -34,6 +51,8 @@ export type DrumMixSettings = {
   muted: Record<SongInstrument, boolean>;
   solo: SongInstrument | "";
 };
+export type TrainerVoiceSoundSettings = { sampleIndex: number; pan: number; pitch: number; decay: number };
+export type TrainerVoiceSoundOverrides = Partial<Record<TrainerVoice, TrainerVoiceSoundSettings>>;
 
 const voiceValues = <T,>(initial: T): Record<SongInstrument, T> => Object.fromEntries(SONG_INSTRUMENTS.map(voice => [voice, initial])) as Record<SongInstrument, T>;
 export const DEFAULT_DRUM_MIX: DrumMixSettings = {
@@ -51,6 +70,8 @@ const samplePaths = {
   snare: [1, 2, 3].map((take) => `/audio/drums/snare-${take}.wav`),
   hihat: [1, 2, 3, 4].map((take) => `/audio/drums/hihat-${take}.wav`),
   tom: [1, 2, 3].map((take) => `/audio/drums/tom-${take}.wav`),
+  tomHigh: [1, 2, 3].map((take) => `/audio/drums/tom-${take}.wav`),
+  tomLow: [1, 2, 3].map((take) => `/audio/drums/tom-${take}.wav`),
   crash: [1, 2, 3, 4].map((take) => `/audio/drums/crash-${take}.wav`),
   openhat: [4, 3, 2, 1].map((take) => `/audio/drums/hihat-${take}.wav`),
   ride: [1, 2, 3, 4].map((take) => `/audio/drums/crash-${take}.wav`),
@@ -65,6 +86,8 @@ export function drumSampleUrl(instrument: SongInstrument, sampleIndex: number) {
   const paths = samplePaths[instrument] ?? [];
   return paths[Math.max(0, Math.min(paths.length - 1, Math.round(sampleIndex)))] ?? paths[0] ?? "";
 }
+
+export function trainerVoiceTakeCount(voice: TrainerVoice) { return samplePaths[voice].length; }
 
 export function createDrumEffectsBus(context: BaseAudioContext, destination: AudioNode, initial: DrumEffectsSettings = DEFAULT_DRUM_EFFECTS) {
   const input = context.createGain();
@@ -169,7 +192,7 @@ export function createDrumAudio(initialMix: DrumMixSettings = DEFAULT_DRUM_MIX, 
     } else source.connect(gain).connect(metronomeClick ? context.destination : effects.input);
     activeSources.add(source);
     if (duration === undefined) {
-      const decay = Math.max(0.05, Math.min(1, mix.decay?.[instrument] ?? 1));
+        const decay = Math.max(0.05, Math.min(1, mix.decay?.[instrument] ?? 1));
       if (decay < 0.999) {
         const audibleDuration = Math.max(0.04, take.duration / playbackRate * decay);
         gain.gain.setValueAtTime(Math.max(0.0001, gainValue * (targetPlayback ? targetLevel : masterLevel) * Math.max(0, Math.min(1, mix.levels[instrument] ?? 0.82))), now + audibleDuration * 0.82);

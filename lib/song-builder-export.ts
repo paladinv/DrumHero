@@ -2,7 +2,7 @@ import { expressionStrikes } from "./song-builder-creative";
 import type { CustomSampleLayers } from "./song-builder-samples";
 import { SONG_INSTRUMENTS, type SongInstrument } from "./types";
 import { createDrumEffectsBus, DEFAULT_DRUM_EFFECTS, DEFAULT_DRUM_MIX, type DrumEffectsSettings, type DrumMixSettings } from "./audio";
-import { arrangementAutomationValue, automationScaleAtHit, type ArrangementBar } from "./song-builder";
+import { arrangementAutomationValue, automationScaleAtHit, meterGroupBeatLengths, type ArrangementBar } from "./song-builder";
 import { notationQuarterScale, paginateNotation, notationSystems, percussionRhythm, DEFAULT_NOTATION_OPTIONS, type NotationOptions } from "./song-builder-notation";
 
 export { drawNotationPage, paginateNotation, notationGeometry, notationBarAtPoint, notationStaffStepAtPoint, notationCellAtPoint, NOTATION_VOICES, SHEET_WIDTH, SHEET_HEIGHT, BARS_PER_SHEET_PAGE, DEFAULT_NOTATION_OPTIONS, type NotationView, type NotationOptions } from "./song-builder-notation";
@@ -75,11 +75,20 @@ function uint32(value: number) {
   return [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff];
 }
 
-export function arrangementMidi(bars: ArrangementBar[], title: string, noteMap: Record<SongInstrument, number> = midiNotes, swing = 50, separateTracks = true) {
+export function arrangementMidi(bars: ArrangementBar[], title: string, noteMap: Record<SongInstrument, number> = midiNotes, swing = 50, separateTracks = true, options: { channelMode?: "drums" | "separate-voices"; outputChannel?: number } = {}) {
   if (!bars.length) throw new Error("There is no arrangement to export yet.");
   type MidiEvent = { tick: number; priority: number; bytes: number[] };
+  const channelMode=options.channelMode??"drums",drumChannel=Math.max(0,Math.min(15,Math.round((options.outputChannel??10)-1)));
+  const usedVoices=new Set(bars.flatMap(bar=>bar.hits.map(hit=>hit.articulation==="foot-splash"?"openhat":hit.instrument)));
+  const activeVoices=SONG_INSTRUMENTS.filter(voice=>usedVoices.has(voice));
+  const percussionChannels=Array.from({length:16},(_,index)=>index);
+  if(channelMode==="separate-voices"&&activeVoices.length>percussionChannels.length)throw new Error("Separate-voice MIDI export supports up to 16 active drum voices. Use the GM percussion channel mode for this song.");
+  const voiceChannels=new Map<SongInstrument,number>(activeVoices.map((voice,index)=>[voice,channelMode==="separate-voices"?percussionChannels[index]!:drumChannel]));
+  const voiceChannel=(voice:SongInstrument)=>voiceChannels.get(voice)??drumChannel;
   const conductor: MidiEvent[] = [];
   const voiceEvents = new Map<SongInstrument, MidiEvent[]>();
+  const automationEvents: MidiEvent[] = [];
+  const seenAutomation=new Set<string>();
   let absoluteBeat = 0;
   let previousBpm = 0;
   let previousMeter = "";
@@ -98,10 +107,32 @@ export function arrangementMidi(bars: ArrangementBar[], title: string, noteMap: 
       conductor.push({ tick: barTick, priority: -2, bytes: [0xff, 0x58, 0x04, numerator & 0xff, exponent, 24, 8] });
       previousMeter = bar.meter;
     }
-    const markerText = [bar.marker, bar.rehearsalCue ? `Cue: ${bar.rehearsalCue}` : "", bar.endingPass ? `Ending ${bar.endingPass}` : ""].filter(Boolean).join(" · ");
+    const markerText = [bar.sectionBar===0?`Section: ${bar.sectionName}`:"",bar.marker, bar.rehearsalCue ? `Cue: ${bar.rehearsalCue}` : "", bar.endingPass ? `Ending ${bar.endingPass}` : ""].filter(Boolean).join(" · ");
     if (markerText) {
       const markerBytes = [...new TextEncoder().encode(markerText.slice(0, 100))];
       conductor.push({ tick: barTick, priority: -1, bytes: [0xff, 0x06, ...variableLength(markerBytes.length), ...markerBytes] });
+    }
+    for(const point of bar.arrangementAutomation??[]){
+      const barBeatStart=bar.arrangementBeatStart??absoluteBeat;
+      if(point.beat<barBeatStart-0.001||point.beat>barBeatStart+bar.beats+0.001)continue;
+      const id=`${point.beat}:${point.instrument??"all"}:${point.volume??""}:${point.pan??""}`;
+      if(seenAutomation.has(id))continue;
+      seenAutomation.add(id);
+      const tick=Math.max(0,Math.round(point.beat*480));
+      if(channelMode==="drums"&&point.instrument){
+        const warning=[...new TextEncoder().encode("Per-voice automation omitted in GM channel mode; use separate-voice channels")];
+        conductor.push({tick,priority:-1,bytes:[0xff,0x06,...variableLength(warning.length),...warning]});
+        continue;
+      }
+      const targets=channelMode==="separate-voices"?(point.instrument?[point.instrument]:activeVoices):[undefined];
+      for(const target of targets){
+        const channel=target?voiceChannel(target):drumChannel;
+        const events=separateTracks&&channelMode==="separate-voices"&&target
+          ? (voiceEvents.get(target)??(voiceEvents.set(target,[]),voiceEvents.get(target)!))
+          : automationEvents;
+        if(point.volume!==undefined)events.push({tick,priority:-2,bytes:[0xb0|channel,7,Math.round(Math.max(0,Math.min(1,point.volume))*127)]});
+        if(point.pan!==undefined)events.push({tick,priority:-2,bytes:[0xb0|channel,10,Math.round((Math.max(-1,Math.min(1,point.pan))+1)*63.5)]});
+      }
     }
     for (const hit of bar.hits) {
       const hitSubdivision=hit.sourceSubdivision??bar.subdivision;
@@ -117,16 +148,17 @@ export function arrangementMidi(bars: ArrangementBar[], title: string, noteMap: 
       const velocityScale = arrangementAutomationValue(bar, voice, "velocity", (bar.arrangementBeatStart ?? 0) + hit.beat, 1);
       const velocity = Math.max(1, Math.min(127, Math.round(hit.velocity * automationScale * velocityScale)));
       const note = hit.articulation === "foot-splash" ? 44 : noteMap[hit.instrument] ?? midiNotes[hit.instrument];
+      const channel=voiceChannel(voice);
       const events = separateTracks ? (voiceEvents.get(voice) ?? (voiceEvents.set(voice, []), voiceEvents.get(voice)!)) : conductor;
       const strikes = expressionStrikes(hit.articulation,60000/bar.bpm*4/hitSubdivision).map(([ms,scale]) => [Math.max(barTick,at+Math.round(ms*bar.bpm*480/60000)),Math.max(1,Math.round(velocity*scale))]);
       for (const [strikeAt, strikeVelocity] of strikes) {
-        events.push({ tick: strikeAt, priority: 1, bytes: [0x99, note, strikeVelocity] });
-        events.push({ tick: strikeAt + (hit.articulation === "choke" ? Math.round(.12*bar.bpm*8) : duration), priority: 0, bytes: [0x89, note, 0] });
+        events.push({ tick: strikeAt, priority: 1, bytes: [0x90|channel, note, strikeVelocity] });
+        events.push({ tick: strikeAt + (hit.articulation === "choke" ? Math.round(.12*bar.bpm*8) : duration), priority: 0, bytes: [0x80|channel, note, 0] });
       }
     }
     absoluteBeat += bar.beats;
   });
-  const tracks = separateTracks ? [{name:title,events:conductor}, ...[...voiceEvents.entries()].map(([voice, events])=>({name:VOICE_NAMES[voice]??voice,events}))] : [{name:title,events:conductor}];
+  const tracks = separateTracks ? [{name:title,events:conductor}, ...[...voiceEvents.entries()].map(([voice, events])=>({name:VOICE_NAMES[voice]??voice,events})), ...(automationEvents.length?[{name:"Drum automation",events:automationEvents}]:[])] : [{name:title,events:[...conductor,...automationEvents]}];
   const encodeTrack = (events: MidiEvent[], name: string) => {
     const encoded: number[] = [];
     const nameBytes = [...new TextEncoder().encode(name.slice(0, 100))];
@@ -175,7 +207,9 @@ export function arrangementMusicXml(bars: ArrangementBar[], title: string, artis
   const newSystems=new Set(pages.flatMap(page=>notationSystems(page,options).slice(1).map(system=>system[0])));
   const measures=bars.map((bar,index)=>{
     const signature=bar.meter.match(/(\d+)\s*\/\s*(\d+)/),numerator=Number(signature?.[1]??4),denominator=Number(signature?.[2]??4),scale=notationQuarterScale(bar);
-    const divisions=bar.subdivision===20||bar.hits.some(hit=>hit.sourceSubdivision===20)?240:48;
+    const divisionGrids=[bar.subdivision,...bar.hits.map(hit=>hit.sourceSubdivision??bar.subdivision)];
+    const gcd=(a:number,b:number):number=>b?gcd(b,a%b):Math.abs(a);
+    const divisions=divisionGrids.reduce((value,grid)=>value*grid/gcd(value,grid),48);
     const measureTicks=Math.max(1,Math.round(bar.beats*scale*divisions));
     const attributes=`<attributes><divisions>${divisions}</divisions><time><beats>${numerator}</beats><beat-type>${denominator}</beat-type></time><clef><sign>percussion</sign><line>2</line></clef></attributes>`;
     const label=[bar.marker,bar.sectionName,bar.dynamics,bar.annotation,bar.endingPass?`Ending ${bar.endingPass}`:''].filter(Boolean).join(' · ');
@@ -185,9 +219,14 @@ export function arrangementMusicXml(bars: ArrangementBar[], title: string, artis
     const body=(['hands','feet'] as const).map((lane,laneIndex)=>{
       const events=percussionRhythm(bar,lane,options),voice=laneIndex+1,stem=lane==='feet'?'down':'up';
       return `${laneIndex?`<backup><duration>${measureTicks}</duration></backup>`:''}`+events.map((event,eventIndex)=>{
-        const duration=event.measureRest?measureTicks:Math.max(1,Math.round(event.duration*4/bar.subdivision*scale*divisions)),quintuplet=bar.subdivision===20&&event.duration===1,type=quintuplet?{type:"16th",dotted:scale===1.5,triplet:false}:musicType(duration*48/divisions);
-        const durationXml=`<duration>${duration}</duration><voice>${voice}</voice>${type&&!event.measureRest?`<type>${type.type}</type>${type.dotted?'<dot/>':''}`:''}${quintuplet&&!event.measureRest?'<time-modification><actual-notes>5</actual-notes><normal-notes>4</normal-notes></time-modification>':type?.triplet&&!event.measureRest?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''}`;
-        const group=quintuplet?5:bar.subdivision===12&&scale===1&&event.duration===1?3:0;
+        const tupletCount=scale===1&&event.duration===1?({20:5,24:6,28:7} as Record<number,number>)[bar.subdivision]??0:0;
+        const quintuplet=bar.subdivision===20&&event.duration===1;
+        const type=quintuplet?{type:"16th",dotted:scale===1.5,triplet:false}:tupletCount?{type:"16th",triplet:false}:musicType(Math.round(event.duration*4/bar.subdivision*scale*48));
+        const duration=event.measureRest?measureTicks:Math.max(1,Math.round(event.duration*4/bar.subdivision*scale*divisions));
+        const tripletCount=bar.subdivision===12&&scale===1&&event.duration===1?3:0;
+        const actualNotes=tupletCount||tripletCount,normalNotes=tupletCount?4:tripletCount?2:0;
+        const durationXml=`<duration>${duration}</duration><voice>${voice}</voice>${type&&!event.measureRest?`<type>${type.type}</type>${type.dotted?'<dot/>':''}`:''}${actualNotes&&!event.measureRest?`<time-modification><actual-notes>${actualNotes}</actual-notes><normal-notes>${normalNotes}</normal-notes></time-modification>`:type?.triplet&&!event.measureRest?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''}`;
+        const group=tupletCount||tripletCount;
         const tuplet=group?`${event.step%group===0?'<tuplet type="start" bracket="yes"/>':''}${event.step%group===group-1?'<tuplet type="stop"/>':''}`:'';
         if(!event.hits.length)return `<note><rest${event.measureRest?' measure="yes"':''}/>${durationXml}${tuplet?`<notations>${tuplet}</notations>`:''}</note>`;
         const previous=events[eventIndex-1],next=events[eventIndex+1];
@@ -224,8 +263,44 @@ const wavSamplePaths = {
   ...Object.fromEntries(Array.from({length:8},(_,index)=>[`custom${index+1}`, [`/audio/drums/${["kick","snare","tom","crash"][index%4]}-1.wav`]]))
 } as Record<SongInstrument, string[]>;
 
-export type AudioRenderOptions = { sampleRate: 44100 | 48000; bitDepth: 16 | 24; normalizeToDbfs?: number };
+export type AudioRenderOptions = { sampleRate: 44100 | 48000; bitDepth: 16 | 24; normalizeToDbfs?: number; normalizeToLufs?: number };
 export type BackingAudioInput = { id?: string; name?: string; blob: Blob; downbeat: number; volume: number; muted?: boolean; solo?: boolean };
+
+type BiquadCoefficients = { b0:number;b1:number;b2:number;a1:number;a2:number };
+function loudnessFilterCoefficients(sampleRate:number):[BiquadCoefficients,BiquadCoefficients]{
+  const shelfFrequency=1681.974450955533,gainDb=3.999843853973347,w=2*Math.PI*shelfFrequency/sampleRate,cos=Math.cos(w),sin=Math.sin(w),a=10**(gainDb/40),alpha=sin/2*Math.sqrt(2),beta=2*Math.sqrt(a)*alpha;
+  const shelfA0=(a+1)-(a-1)*cos+beta;
+  const shelf={b0:a*((a+1)+(a-1)*cos+beta)/shelfA0,b1:-2*a*((a-1)+(a+1)*cos)/shelfA0,b2:a*((a+1)+(a-1)*cos-beta)/shelfA0,a1:2*((a-1)-(a+1)*cos)/shelfA0,a2:((a+1)-(a-1)*cos-beta)/shelfA0};
+  const highpassFrequency=38.13547087602444,highpassQ=.5003270373238773,hpW=2*Math.PI*highpassFrequency/sampleRate,hpCos=Math.cos(hpW),hpAlpha=Math.sin(hpW)/(2*highpassQ),hpA0=1+hpAlpha;
+  const highpass={b0:(1+hpCos)/2/hpA0,b1:-(1+hpCos)/hpA0,b2:(1+hpCos)/2/hpA0,a1:-2*hpCos/hpA0,a2:(1-hpAlpha)/hpA0};
+  return [shelf,highpass];
+}
+function loudnessGain(left:Float32Array,right:Float32Array,sampleRate:number,targetLufs:number,peak:number){
+  const [shelf,highpass]=loudnessFilterCoefficients(sampleRate),blockSize=Math.max(1,Math.round(sampleRate*.4)),hop=Math.max(1,Math.round(sampleRate*.1)),ring=new Float64Array(blockSize),energies:number[]=[];
+  const channelState=()=>[{x1:0,x2:0,y1:0,y2:0},{x1:0,x2:0,y1:0,y2:0}];
+  const states=[channelState(),channelState()];
+  const step=(sample:number,coefficients:BiquadCoefficients,state:{x1:number;x2:number;y1:number;y2:number})=>{const value=coefficients.b0*sample+coefficients.b1*state.x1+coefficients.b2*state.x2-coefficients.a1*state.y1-coefficients.a2*state.y2;state.x2=state.x1;state.x1=sample;state.y2=state.y1;state.y1=value;return value;};
+  let rolling=0;
+  for(let index=0;index<left.length;index++){
+    let energy=0;
+    for(let channel=0;channel<2;channel++){
+      const raw=(channel===0?left:right)[index]??0,state=states[channel]!;
+      energy+=step(step(raw,shelf,state[0]!),highpass,state[1]!)**2;
+    }
+    const ringIndex=index%blockSize;
+    if(index>=blockSize)rolling-=ring[ringIndex]??0;
+    ring[ringIndex]=energy;rolling+=energy;
+    if(index>=blockSize-1&&(index-blockSize+1)%hop===0)energies.push(rolling/blockSize);
+  }
+  const absoluteGate=10**((-70+.691)/10),ungated=energies.filter(value=>value>absoluteGate);
+  if(!ungated.length)return 1;
+  const preliminary=-.691+10*Math.log10(ungated.reduce((sum,value)=>sum+value,0)/ungated.length),relativeGate=10**((preliminary-10+.691)/10),gated=energies.filter(value=>value>Math.max(absoluteGate,relativeGate));
+  if(!gated.length)return 1;
+  const integrated=-.691+10*Math.log10(gated.reduce((sum,value)=>sum+value,0)/gated.length),peakDb=peak>0?20*Math.log10(peak):-120;
+  const gainDb=Math.min(targetLufs-integrated,-1-peakDb);
+  return 10**(gainDb/20);
+}
+
 export async function arrangementWav(bars: ArrangementBar[], swing = 50, mix: DrumMixSettings = DEFAULT_DRUM_MIX, customSamples: Partial<Record<SongInstrument, Blob | CustomSampleLayers>> = {}, options: { metronome?: boolean; backing?: BackingAudioInput | BackingAudioInput[]; backingOffsetSeconds?: number; effects?: DrumEffectsSettings; render?: AudioRenderOptions; onProgress?: (progress: { completed: number; total: number; label: string }) => void; shouldCancel?: () => boolean } = {}) {
   if (!bars.length) throw new Error("There is no arrangement to export yet.");
   if (options.shouldCancel?.()) throw new Error("WAV export cancelled.");
@@ -269,11 +344,18 @@ export async function arrangementWav(bars: ArrangementBar[], swing = 50, mix: Dr
   let activeOpenHat: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   for (const bar of bars) {
     const quarterSeconds = 60 / bar.bpm;
-    if (options.metronome) for (let beat = 0; beat < bar.beats; beat++) {
+    if (options.metronome) {
+      const groupStarts=new Set<number>([0]);let groupAt=0;
+      for(const length of meterGroupBeatLengths(bar.meter,bar.measureBeats)){groupStarts.add(Math.round(groupAt*1_000_000)/1_000_000);groupAt+=length;}
+      const clickBeats=new Set<number>();
+      for(let beat=0;beat<bar.beats;beat+=1)clickBeats.add(beat);
+      for(const beat of groupStarts)if(beat<bar.beats-0.00001)clickBeats.add(beat);
+      for(const beat of [...clickBeats].sort((a,b)=>a-b)){
       const at = startSeconds + beat * quarterSeconds, oscillator = context.createOscillator(), gain = context.createGain();
-      oscillator.frequency.value = beat === 0 ? 1400 : 1000;
+      oscillator.frequency.value = groupStarts.has(beat) ? 1400 : 1000;
       gain.gain.setValueAtTime(.16,at); gain.gain.exponentialRampToValueAtTime(.001,at+.04);
       oscillator.connect(gain).connect(context.destination); oscillator.start(at); oscillator.stop(at+.05);
+      }
     }
     for (const hit of bar.hits) {
       const instrument = hit.articulation === "foot-splash" ? "openhat" : hit.instrument;
@@ -348,7 +430,9 @@ export async function arrangementWav(bars: ArrangementBar[], swing = 50, mix: Dr
   const rightSamples = rendered.getChannelData(1);
   let peak = 0;
   for (let index = 0; index < leftSamples.length; index += 1) peak = Math.max(peak, Math.abs(leftSamples[index] ?? 0), Math.abs(rightSamples[index] ?? 0));
-  const normalizationGain = options.render?.normalizeToDbfs !== undefined && peak > 0 ? Math.pow(10, options.render.normalizeToDbfs / 20) / peak : 1;
+  const normalizationGain = options.render?.normalizeToLufs !== undefined
+    ? loudnessGain(leftSamples,rightSamples,sampleRate,options.render.normalizeToLufs,peak)
+    : options.render?.normalizeToDbfs !== undefined && peak > 0 ? Math.pow(10, options.render.normalizeToDbfs / 20) / peak : 1;
   const bytesPerSample = bitDepth / 8;
   const dataBytes = leftSamples.length * 2 * bytesPerSample;
   const wav = new ArrayBuffer(44 + dataBytes);
@@ -371,6 +455,100 @@ export async function arrangementWav(bars: ArrangementBar[], swing = 50, mix: Dr
   return new Blob([wav], { type: "audio/wav" });
 }
 
+export type CompressedAudioFormat = "auto" | "mp3" | "flac" | "ogg" | "webm" | "m4a";
+
+async function encodeMp3Offline(wav:Blob,bitrateKbps:number,options:{onProgress?:(progress:{completed:number;total:number;label:string})=>void;shouldCancel?:()=>boolean}){
+  if(typeof AudioEncoder==="undefined"||typeof AudioData==="undefined")return null;
+  const context=new AudioContext();
+  let encoder:AudioEncoder|undefined;
+  try{
+    const decoded=await context.decodeAudioData(await wav.arrayBuffer());
+    const config:AudioEncoderConfig={codec:"mp3",sampleRate:decoded.sampleRate,numberOfChannels:2,bitrate:bitrateKbps*1000};
+    const support=await AudioEncoder.isConfigSupported(config).catch(()=>null);
+    if(!support?.supported)return null;
+    const chunks:Uint8Array[]=[];
+    let failure:Error|null=null;
+    encoder=new AudioEncoder({output:chunk=>{const bytes=new Uint8Array(chunk.byteLength);chunk.copyTo(bytes);chunks.push(bytes);},error:error=>{failure=new Error(error.message||"The browser MP3 encoder failed.");}});
+    encoder.configure(support.config??config);
+    const left=decoded.getChannelData(0),right=decoded.getChannelData(1),framesPerChunk=1152,total=left.length;
+    options.onProgress?.({completed:0,total,label:"Encoding MP3 with offline WebCodecs"});
+    for(let offset=0;offset<total;offset+=framesPerChunk){
+      if(options.shouldCancel?.())throw new Error("Compressed audio export cancelled.");
+      const frames=Math.min(framesPerChunk,total-offset),planar=new Float32Array(frames*2);
+      planar.set(left.subarray(offset,offset+frames),0);planar.set(right.subarray(offset,offset+frames),frames);
+      const audioData=new AudioData({format:"f32-planar",sampleRate:decoded.sampleRate,numberOfChannels:2,numberOfFrames:frames,timestamp:Math.round(offset*1_000_000/decoded.sampleRate),data:planar.buffer});
+      encoder.encode(audioData);audioData.close();
+      if(encoder.encodeQueueSize>8)await new Promise<void>(resolve=>encoder!.addEventListener("dequeue",()=>resolve(),{once:true}));
+      if(offset%(framesPerChunk*32)===0){options.onProgress?.({completed:Math.min(total,offset+frames),total,label:"Encoding MP3 with offline WebCodecs"});await new Promise(resolve=>window.setTimeout(resolve,0));}
+      if(failure)throw failure;
+    }
+    await encoder.flush();
+    if(failure)throw failure;
+    if(options.shouldCancel?.())throw new Error("Compressed audio export cancelled.");
+    options.onProgress?.({completed:total,total,label:"Fast MP3 encoding complete"});
+    return new Blob(chunks.map(chunk=>chunk.buffer.slice(chunk.byteOffset,chunk.byteOffset+chunk.byteLength) as ArrayBuffer),{type:"audio/mpeg"});
+  }catch(error){
+    if(error instanceof Error&&error.message.includes("cancelled"))throw error;
+    return null;
+  }finally{
+    try{if(encoder&&encoder.state!=="closed")encoder.close();}catch{}
+    try{await context.close();}catch{}
+  }
+}
+
+export async function arrangementCompressedAudio(
+  bars:ArrangementBar[],swing=50,mix:DrumMixSettings=DEFAULT_DRUM_MIX,customSamples:Partial<Record<SongInstrument,Blob|CustomSampleLayers>>={},
+  options:{metronome?:boolean;backing?:BackingAudioInput|BackingAudioInput[];backingOffsetSeconds?:number;effects?:DrumEffectsSettings;render?:AudioRenderOptions;format?:CompressedAudioFormat;bitrateKbps?:number;onProgress?:(progress:{completed:number;total:number;label:string})=>void;shouldCancel?:()=>boolean}={}
+){
+  const requested=options.format??"auto",bitrate=Math.max(64,Math.min(320,Math.round(options.bitrateKbps??192)));
+  const wav=await arrangementWav(bars,swing,mix,customSamples,options);
+  if(options.shouldCancel?.())throw new Error("Compressed audio export cancelled before encoding.");
+  if(requested==="auto"||requested==="mp3"){
+    const mp3=await encodeMp3Offline(wav,bitrate,options);
+    if(mp3)return {blob:mp3,extension:"mp3",mimeType:"audio/mpeg",encodingMode:"offline" as const};
+  }
+  if(typeof window.MediaRecorder==="undefined")throw new Error(`This browser cannot encode ${requested.toUpperCase()} audio. Try Automatic, another supported compressed format, or WAV.`);
+  const formats:Record<Exclude<CompressedAudioFormat,"auto">,[string,string][]>= {
+    mp3:[["audio/mpeg","mp3"]],
+    flac:[["audio/flac","flac"]],
+    ogg:[["audio/ogg;codecs=opus","ogg"],["audio/ogg","ogg"]],
+    webm:[["audio/webm;codecs=opus","webm"],["audio/webm","webm"]],
+    m4a:[["audio/mp4;codecs=mp4a.40.2","m4a"],["audio/mp4","m4a"]]
+  };
+  const candidates: [string,string][]=requested==="auto"
+    ? [...formats.mp3,...formats.flac,...formats.ogg,...formats.webm,...formats.m4a]
+    : formats[requested];
+  const format=candidates.find(([mime])=>MediaRecorder.isTypeSupported(mime));
+  if(!format)throw new Error(`This browser does not support ${requested==="auto"?"a compressed audio format":"the selected "+requested.toUpperCase()+" format"}. Try Automatic or export WAV.`);
+  if(options.shouldCancel?.())throw new Error("Compressed audio export cancelled before encoding.");
+  const context=new AudioContext(),decoded=await context.decodeAudioData(await wav.arrayBuffer()),destination=context.createMediaStreamDestination(),source=context.createBufferSource();
+  source.buffer=decoded;source.connect(destination);
+  const recorder=new MediaRecorder(destination.stream,{mimeType:format[0],audioBitsPerSecond:bitrate*1000}),chunks:BlobPart[]=[];
+  options.onProgress?.({completed:0,total:decoded.duration,label:`Encoding ${format[1].toUpperCase()} audio in real time`});
+  const completed=new Promise<Blob>((resolve,reject)=>{
+    recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
+    recorder.onerror=()=>reject(new Error("The browser could not encode this compressed audio file."));
+    recorder.onstop=()=>resolve(new Blob(chunks,{type:format[0]}));
+  });
+  let cancelled=false;
+  const timer=window.setInterval(()=>{
+    if(options.shouldCancel?.()){cancelled=true;try{source.stop();}catch{}if(recorder.state==="recording")recorder.stop();return;}
+    options.onProgress?.({completed:Math.min(decoded.duration,context.currentTime),total:decoded.duration,label:`Encoding ${format[1].toUpperCase()} audio in real time`});
+  },200);
+  try{
+    recorder.start(250);
+    source.onended=()=>{if(recorder.state==="recording")recorder.stop();};
+    source.start();
+    const blob=await completed;
+    if(cancelled)throw new Error("Compressed audio export cancelled.");
+    options.onProgress?.({completed:decoded.duration,total:decoded.duration,label:`${format[1].toUpperCase()} audio ready`});
+    return {blob,extension:format[1],mimeType:format[0],encodingMode:"real-time" as const};
+  }finally{
+    window.clearInterval(timer);destination.stream.getTracks().forEach(track=>track.stop());
+    try{await context.close();}catch{}
+  }
+}
+
 type StemZipFile = { name: string; blob: Blob };
 
 function zipHeader(signature: number, size: number, filename: Uint8Array, crc = 0, offset = 0) {
@@ -391,26 +569,33 @@ function zipHeader(signature: number, size: number, filename: Uint8Array, crc = 
   return header;
 }
 
-async function blobCrc32(blob: Blob) {
+async function blobCrc32(blob: Blob,shouldCancel?:()=>boolean) {
   let crc = 0xffffffff;
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  const chunkSize=1024*1024;
+  for(let offset=0;offset<blob.size;offset+=chunkSize){
+    if(shouldCancel?.())throw new Error("ZIP export cancelled.");
+    const bytes=new Uint8Array(await blob.slice(offset,Math.min(blob.size,offset+chunkSize)).arrayBuffer());
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-async function storedZip(files: StemZipFile[]) {
+async function storedZip(files: StemZipFile[],options:{shouldCancel?:()=>boolean;onProgress?:(progress:{completed:number;total:number;label:string})=>void}={}) {
   const local: BlobPart[] = [], central: Uint8Array[] = [];
   let localOffset = 0;
-  for (const file of files) {
-    const filename = new TextEncoder().encode(file.name), crc = await blobCrc32(file.blob);
+  for (const [index,file] of files.entries()) {
+    if(options.shouldCancel?.())throw new Error("ZIP export cancelled.");
+    const filename = new TextEncoder().encode(file.name), crc = await blobCrc32(file.blob,options.shouldCancel);
     const header = zipHeader(0x04034b50, file.blob.size, filename, crc);
     local.push(header, file.blob);
     central.push(zipHeader(0x02014b50, file.blob.size, filename, crc, localOffset));
     localOffset += header.length + file.blob.size;
+    options.onProgress?.({completed:index+1,total:files.length,label:`Packaged ${file.name}`});
   }
+  if(options.shouldCancel?.())throw new Error("ZIP export cancelled.");
   const centralOffset = localOffset, centralSize = central.reduce((sum, chunk) => sum + chunk.length, 0);
   const end = new Uint8Array(22), view = new DataView(end.buffer);
   view.setUint32(0, 0x06054b50, true); view.setUint16(8, files.length, true); view.setUint16(10, files.length, true);
@@ -423,6 +608,12 @@ async function storedZip(files: StemZipFile[]) {
     return copy.buffer;
   });
   return new Blob(blobParts, { type: "application/zip" });
+}
+
+export async function zipFiles(files:Array<{name:string;blob:Blob}>,options:{shouldCancel?:()=>boolean;onProgress?:(progress:{completed:number;total:number;label:string})=>void}={}){
+  if(!files.length)throw new Error("There are no files to add to this ZIP.");
+  if(files.length>65535)throw new Error("This ZIP contains too many files.");
+  return storedZip(files,options);
 }
 
 export async function arrangementStemsZip(
@@ -473,12 +664,12 @@ export async function arrangementStemsZip(
     "Drum Hero aligned WAV stems",
     `Arrangement duration: ${minutes}:${String(seconds).padStart(2, "0")}`,
     "Every stem starts at the same arrangement position and uses the same sample rate and bit depth.",
-    `Audio format: ${options.render?.sampleRate ?? 44100} Hz · ${options.render?.bitDepth ?? 16}-bit PCM${options.render?.normalizeToDbfs === undefined ? " · normalization off" : ` · peak-normalized to ${options.render.normalizeToDbfs} dBFS`}`,
+    `Audio format: ${options.render?.sampleRate ?? 44100} Hz · ${options.render?.bitDepth ?? 16}-bit PCM${options.render?.normalizeToLufs !== undefined ? ` · loudness-normalized toward ${options.render.normalizeToLufs} LUFS with a -1 dBFS peak cap` : options.render?.normalizeToDbfs === undefined ? " · normalization off" : ` · peak-normalized to ${options.render.normalizeToDbfs} dBFS`}`,
     "Drum stems follow the selected kit samples, per-voice level, pan, pitch and decay.",
     "Import tempo-map.mid into the same DAW session to recover section tempo, meter and marker changes.",
     "Metronome and backing audio are included as separate stems when selected.",
     ...files.map(file => `- ${file.name}`)
   ].join("\n");
   files.push({ name: "README.txt", blob: new Blob([readme], { type: "text/plain" }) });
-  return storedZip(files);
+  return storedZip(files,{shouldCancel:options.shouldCancel});
 }

@@ -5,7 +5,6 @@ import { meterBeats, partStepCount, sectionClips } from './song-builder';
 
 export function previewGridChange(part: DrumPart, subdivision: DrumPart['subdivision']) {
   const steps = part.beats * subdivision / 4;
-  if (!Number.isInteger(steps) && subdivision !== 20) return { part, moved: 0, collisions: 0, error: 'This grid cannot represent the current pattern length. Choose a compatible length first.' };
   let moved = 0, collisions = 0;
   const hits = new Map<string, SongPartHit>();
   for (const hit of part.hits) {
@@ -28,8 +27,8 @@ export function fitGrooveToMeter(source: Groove, targetMeter: string): Groove {
   const targetBeatsPerBar = meterBeats(targetMeter);
   const measures = Math.max(1, Math.min(16, Math.round(source.beats / targetBeatsPerBar)));
   const targetBeats = Math.max(0.5, Math.min(32, targetBeatsPerBar * measures));
-  const sourceSteps = Math.max(1, Math.round(source.beats * source.subdivision / 4));
-  const targetSteps = Math.max(1, Math.round(targetBeats * source.subdivision / 4));
+  const sourceSteps = Math.max(1, Math.ceil(source.beats * source.subdivision / 4));
+  const targetSteps = Math.max(1, Math.ceil(targetBeats * source.subdivision / 4));
   const adaptHits = (hits: Array<{ step: number; instrument: SongInstrument; accent?: boolean; velocity?: number; ghost?: boolean; articulation?: SongHitArticulation; sticking?: "R" | "L" }>) => {
     const adapted = new Map<string, typeof hits[number]>();
     for (const hit of hits) {

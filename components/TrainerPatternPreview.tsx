@@ -1,19 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { Instrument, PracticePattern } from "@/lib/types";
+import { TRAINER_VOICES, type TrainerVoice, type PracticePattern } from "@/lib/types";
 import { readTrainerContentReviews } from "@/lib/trainer-content-reviews";
 
-const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const voices: readonly TrainerVoice[] = TRAINER_VOICES;
 
 export function TrainerPatternPreview({ pattern, bpm, disabled, onPreview }: {
   pattern: PracticePattern;
   bpm: number;
   disabled: boolean;
-  onPreview: (speed: 1 | 0.75 | 0.5, voice?: Instrument) => void;
+  onPreview: (speed: 1 | 0.75 | 0.5, voice?: TrainerVoice) => void;
 }) {
   const [speed, setSpeed] = useState<1 | 0.75 | 0.5>(1);
-  const [voice, setVoice] = useState<"all" | Instrument>("all");
+  const [voice, setVoice] = useState<"all" | TrainerVoice>("all");
   const [demos, setDemos] = useState<Array<{ id: string; name: string; role: string; attribution: string; url: string }>>([]);
   const availableVoices = useMemo(() => voices.filter(item => pattern.hits.some(hit => hit.instrument === item)), [pattern.hits]);
   useEffect(() => {

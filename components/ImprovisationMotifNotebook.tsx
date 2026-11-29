@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { improvisationPhraseSettings, meterParts, playerPhraseStart, stepDuration, type ImprovisationHit, type ImprovisationTake } from "@/lib/improvisation";
+import { IMPROVISATION_METERS, improvisationPhraseSettings, meterParts, playerPhraseStart, stepDuration, type ImprovisationHit, type ImprovisationMotifTask, type ImprovisationTake } from "@/lib/improvisation";
 import { learnerStorageKey } from "@/lib/learner-profiles";
 import type { Instrument } from "@/lib/types";
 import { useLocalization } from "./LocalizationProvider";
 import styles from "./ImprovisationStudio.module.css";
 
 export const IMPROVISATION_MOTIFS_KEY = "drum-hero:improvisation-motifs:v1";
-type Motif = { id: string; name: string; meter: string; bars: number; hits: Array<{ step: number; instrument: Instrument }> };
+type Motif = { id: string; name: string; meter: ImprovisationMotifTask["meter"]; bars: ImprovisationMotifTask["bars"]; hits: Array<{ step: number; instrument: Instrument }> };
+export type SavedImprovisationMotif = ImprovisationMotifTask & { id: string };
 const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
 
 function readMotifs(raw: string | null): Motif[] {
@@ -18,9 +19,9 @@ function readMotifs(raw: string | null): Motif[] {
     return data.motifs.slice(-12).flatMap((value: unknown) => {
       if (!value || typeof value !== "object") return [];
       const item = value as Partial<Motif>;
-      if (typeof item.id !== "string" || typeof item.name !== "string" || !item.name.trim() || typeof item.meter !== "string" || !Number.isInteger(item.bars) || !Array.isArray(item.hits) || item.hits.length < 1 || item.hits.length > 64) return [];
+      if (typeof item.id !== "string" || typeof item.name !== "string" || !item.name.trim() || !IMPROVISATION_METERS.includes(item.meter as ImprovisationMotifTask["meter"]) || ![2, 4, 8].includes(item.bars ?? 0) || !Array.isArray(item.hits) || item.hits.length < 1 || item.hits.length > 64) return [];
       const hits = item.hits.filter(hit => hit && Number.isFinite(hit.step) && hit.step >= 0 && voices.includes(hit.instrument));
-      return hits.length === item.hits.length ? [{ id: item.id, name: item.name.slice(0, 64), meter: item.meter, bars: item.bars!, hits }] : [];
+      return hits.length === item.hits.length ? [{ id: item.id, name: item.name.slice(0, 64), meter: item.meter as ImprovisationMotifTask["meter"], bars: item.bars as ImprovisationMotifTask["bars"], hits }] : [];
     });
   } catch { return []; }
 }
@@ -47,7 +48,7 @@ function motifCoverage(motif: Motif, take: ImprovisationTake, phrase: number) {
   return { matched, total: motif.hits.length, observed: response.length };
 }
 
-export function ImprovisationMotifNotebook({ profileId, takes, currentTake }: { profileId: string; takes: ImprovisationTake[]; currentTake?: ImprovisationTake | null }) {
+export function ImprovisationMotifNotebook({ profileId, takes, currentTake, onPracticeMotif }: { profileId: string; takes: ImprovisationTake[]; currentTake?: ImprovisationTake | null; onPracticeMotif?: (motif: SavedImprovisationMotif) => void }) {
   const { t } = useLocalization();
   const availableTakes = useMemo(() => [...takes, ...(currentTake && !takes.some(take => take.id === currentTake.id) ? [currentTake] : [])], [takes, currentTake]);
   const [motifs, setMotifs] = useState<Motif[]>([]), [loadedKey, setLoadedKey] = useState("");
@@ -88,7 +89,7 @@ export function ImprovisationMotifNotebook({ profileId, takes, currentTake }: { 
     </div>
     {motifs.length > 0 && <>
       <label className={styles.rating}>{t("Track motif across take")}<select value={targetTakeId} onChange={event => setTargetTakeId(event.target.value)}><option value="">{t("Choose a take")}</option>{sourceOptions.map(({ take, label }) => <option key={take.id} value={take.id}>{label}</option>)}</select></label>
-      <ul className={styles.history}>{motifs.map(motif => <li key={motif.id}><strong>{motif.name}</strong> · {motif.meter} · {motif.hits.length} {t("notes")}<button type="button" className="button-secondary" onClick={() => setMotifs(current => current.filter(item => item.id !== motif.id))}>{t("Delete motif {name}", { name: motif.name })}</button>
+      <ul className={styles.history}>{motifs.map(motif => <li key={motif.id}><strong>{motif.name}</strong> · {motif.meter} · {motif.hits.length} {t("notes")}<div className={styles.transport}><button type="button" className="button-secondary" disabled={!onPracticeMotif} onClick={() => onPracticeMotif?.(motif)}>{t("Build a four-stage exercise")}</button><button type="button" className="button-secondary" onClick={() => setMotifs(current => current.filter(item => item.id !== motif.id))}>{t("Delete motif {name}", { name: motif.name })}</button></div>
         {targetTake && <ol aria-label={t("Motif appearances in {name}", { name: targetTake.name })}>{Array.from({ length: targetTake.phrases }, (_, phrase) => {
           const coverage = motifCoverage(motif, targetTake, phrase);
           return <li key={phrase}>{t("Phrase {phrase}", { phrase: phrase + 1 })}: {coverage ? t("{matched} of {total} motif notes found · {observed} notes played", { matched: coverage.matched, total: coverage.total, observed: coverage.observed }) : t("Different meter or phrase length")}</li>;

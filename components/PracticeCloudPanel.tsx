@@ -12,7 +12,7 @@ import { AUDIO_STORAGE_EVENT } from "@/lib/audio-storage";
 import { readTrainerTakes } from "@/lib/trainer-take-library";
 import { EAR_CHALLENGE_PACKS_KEY, EAR_HISTORY_KEY, EAR_REVIEW_KEY, parseEarChallengePacks, parseEarHistory, parseEarReviewSchedule } from "@/lib/ear-training";
 import { mergePracticeCloudData, parsePracticeCloudData, practiceCloudSignature, type EarPracticeCloudData, type PracticeCloudData } from "@/lib/practice-cloud";
-import { SIGHT_HISTORY_CHANGED_EVENT, SIGHT_HISTORY_KEY, mergeSightAttempts, parseSightHistory, type SightAttempt } from "@/lib/sight-reading";
+import { SIGHT_GOAL_KEY, SIGHT_HISTORY_CHANGED_EVENT, SIGHT_HISTORY_KEY, SIGHT_LIBRARY_CHANGED_EVENT, SIGHT_TEMPLATES_KEY, parseSightGoal, parseSightHistory, parseSightTemplates, type SightReadingCloudData } from "@/lib/sight-reading";
 
 type Snapshot = { user_id: string; local_profile_id: string; learner_name: string; revision: number; state: PracticeCloudData; device_name: string; updated_at: string };
 type Revision = { revision: number; state: PracticeCloudData; device_name: string; created_at: string };
@@ -43,13 +43,22 @@ function writeEarTraining(profileId: string, data: EarPracticeCloudData) {
   window.dispatchEvent(new Event("drum-hero:ear-training-change"));
 }
 
-function readSightReading(profileId: string): SightAttempt[] {
-  return parseSightHistory(localStorage.getItem(learnerStorageKey(SIGHT_HISTORY_KEY, profileId)));
+function readSightReading(profileId: string): SightReadingCloudData {
+  const goal = parseSightGoal(localStorage.getItem(learnerStorageKey(SIGHT_GOAL_KEY, profileId)));
+  return {
+    attempts: parseSightHistory(localStorage.getItem(learnerStorageKey(SIGHT_HISTORY_KEY, profileId))),
+    templates: parseSightTemplates(localStorage.getItem(learnerStorageKey(SIGHT_TEMPLATES_KEY, profileId))),
+    ...(goal ? { goal } : {}),
+  };
 }
 
-function writeSightReading(profileId: string, attempts: SightAttempt[]) {
-  localStorage.setItem(learnerStorageKey(SIGHT_HISTORY_KEY, profileId), JSON.stringify({ version: 1, attempts: attempts.slice(-100) }));
+function writeSightReading(profileId: string, data: SightReadingCloudData) {
+  localStorage.setItem(learnerStorageKey(SIGHT_HISTORY_KEY, profileId), JSON.stringify({ version: 1, attempts: data.attempts.slice(-100) }));
+  localStorage.setItem(learnerStorageKey(SIGHT_TEMPLATES_KEY, profileId), JSON.stringify(data.templates.slice(-40)));
+  const goalKey = learnerStorageKey(SIGHT_GOAL_KEY, profileId);
+  if (data.goal) localStorage.setItem(goalKey, JSON.stringify(data.goal)); else localStorage.removeItem(goalKey);
   window.dispatchEvent(new Event(SIGHT_HISTORY_CHANGED_EVENT));
+  window.dispatchEvent(new Event(SIGHT_LIBRARY_CHANGED_EVENT));
 }
 
 function readSnapshot(value: unknown): Snapshot {
@@ -78,7 +87,7 @@ export function PracticeCloudPanel() {
   const [takeCoachFeedback, setTakeCoachFeedback] = useState<NonNullable<TrainerState["coachFeedback"]>>([]);
   const [earTraining, setEarTraining] = useState<EarPracticeCloudData>({ history: [], reviewSchedule: [], challengePacks: [] });
   const [earTrainingLoaded, setEarTrainingLoaded] = useState(false);
-  const [sightReading, setSightReading] = useState<SightAttempt[]>([]);
+  const [sightReading, setSightReading] = useState<SightReadingCloudData>({ attempts: [], templates: [] });
   const [sightReadingLoaded, setSightReadingLoaded] = useState(false);
   const [profileName, setProfileName] = useState("This device");
   const [connected, setConnected] = useState(false);
@@ -99,7 +108,7 @@ export function PracticeCloudPanel() {
   const generation = useRef(0);
   const saving = useRef(false);
 
-  const localData = useMemo<PracticeCloudData>(() => ({ version: 1, progress, trainer, earTraining, ...(sightReading.length ? { sightReading } : {}) }), [progress, trainer, earTraining, sightReading]);
+  const localData = useMemo<PracticeCloudData>(() => ({ version: 1, progress, trainer, earTraining, sightReading }), [progress, trainer, earTraining, sightReading]);
   const cloudData = useMemo<PracticeCloudData>(() => {
     const portableTrainer = trainerStateForCloud(localData.trainer);
     const feedbackById = new Map([...(portableTrainer.coachFeedback ?? []), ...takeCoachFeedback].map(item => [item.id, item]));
@@ -228,7 +237,7 @@ export function PracticeCloudPanel() {
     catch { setMessage("Ear-training sync could not be saved locally. Your existing local data is still available."); }
   };
 
-  const applySightReading = (value?: SightAttempt[]) => {
+  const applySightReading = (value?: SightReadingCloudData) => {
     if (!value) return;
     try { writeSightReading(profileId, value); setSightReading(value); }
     catch { setMessage("Sight-reading history could not be saved locally. Your existing local history is still available."); }
@@ -277,7 +286,7 @@ export function PracticeCloudPanel() {
       <div className="song-actions"><button type="button" disabled={busy || !online || !earTrainingLoaded || !sightReadingLoaded} onClick={() => void reviewCloud()}>Review cloud snapshot</button><button type="button" disabled={!checkpoint || busy} onClick={() => setSyncEnabled((enabled) => !enabled)}>{syncEnabled ? "Pause sync" : "Resume sync"}</button><button type="button" disabled={!earTrainingLoaded || !sightReadingLoaded} onClick={() => downloadSnapshot(cloudData, profileName)}>Export this learner’s snapshot</button><button type="button" disabled={!snapshot || busy || !online} onClick={() => void deleteCloudSnapshot()}>Delete cloud snapshot</button></div>
       {missingRemote && <button type="button" className="button" disabled={busy || !online || !earTrainingLoaded || !sightReadingLoaded} onClick={() => void createSnapshot()}>Create private cloud snapshot from this device</button>}
       <p>Cloud revision: {snapshot ? `${snapshot.revision} · last updated ${new Date(snapshot.updated_at).toLocaleString()} · ${snapshot.device_name || "Unnamed device"}` : "Not reviewed"}{checkpoint ? ` · ${syncEnabled ? "sync on" : "sync paused"}` : ""}{hasPendingChanges ? ` · ${online ? "local changes waiting for sync" : "local changes saved on this device; reconnect to sync"}` : ""}</p>
-      {remote && snapshot && <div className="song-cloud-review"><h3>Review revision {remote.revision} · {remote.device_name || "Unnamed device"}</h3><p>Cloud: {remote.state.progress.sessions.length} Practice Pad sessions, {remote.state.trainer.rounds.length} Trainer rounds, {remote.state.earTraining?.history.length ?? 0} ear-training attempts, {remote.state.sightReading?.length ?? 0} sight-reading attempts, and {remote.state.earTraining?.challengePacks.length ?? 0} challenge packs. Device: {progress.sessions.length} Practice Pad sessions, {trainer.rounds.length} Trainer rounds, {earTraining.history.length} ear-training attempts, {sightReading.length} sight-reading attempts, and {earTraining.challengePacks.length} challenge packs.</p><div className="song-actions"><button type="button" onClick={() => chooseVersion("cloud")}>Use reviewed cloud data</button><button type="button" onClick={() => chooseVersion("device")}>Keep device data and sync</button><button type="button" onClick={() => chooseVersion("merge")}>Merge both histories</button><button type="button" onClick={() => setRemote(null)}>Cancel</button></div></div>}
+      {remote && snapshot && <div className="song-cloud-review"><h3>Review revision {remote.revision} · {remote.device_name || "Unnamed device"}</h3><p>Cloud: {remote.state.progress.sessions.length} Practice Pad sessions, {remote.state.trainer.rounds.length} Trainer rounds, {remote.state.earTraining?.history.length ?? 0} ear-training attempts, {remote.state.sightReading?.attempts.length ?? 0} sight-reading attempts, and {remote.state.earTraining?.challengePacks.length ?? 0} challenge packs. Device: {progress.sessions.length} Practice Pad sessions, {trainer.rounds.length} Trainer rounds, {earTraining.history.length} ear-training attempts, {sightReading.attempts.length} sight-reading attempts, and {earTraining.challengePacks.length} challenge packs.</p><div className="song-actions"><button type="button" onClick={() => chooseVersion("cloud")}>Use reviewed cloud data</button><button type="button" onClick={() => chooseVersion("device")}>Keep device data and sync</button><button type="button" onClick={() => chooseVersion("merge")}>Merge both histories</button><button type="button" onClick={() => setRemote(null)}>Cancel</button></div></div>}
       {snapshot && <details><summary>Revision history</summary><p>The previous 20 snapshots are available to review. Recovery creates a new revision; it never overwrites history.</p><button type="button" disabled={busy || !online} onClick={() => void loadHistory()}>Load revision history</button>{history.map((item) => <p key={item.revision}>Revision {item.revision} · {new Date(item.created_at).toLocaleString()} · {item.device_name || "Unnamed device"} <button type="button" disabled={busy} onClick={() => { setRemote(item); setMessage(`Reviewing revision ${item.revision}. Applying it will create a new cloud revision.`); }}>Review for recovery</button></p>)}</details>}
       <button type="button" className="button-secondary" disabled={busy} onClick={() => { generation.current += 1; setSyncEnabled(false); setCheckpoint(null); void getSongCloudClient()?.auth.signOut().then(({ error }) => { if (error) setMessage("Could not sign out. Please retry."); }); }}>Sign out</button>
     </>}

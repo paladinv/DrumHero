@@ -1,7 +1,7 @@
-import type { Instrument, PracticePattern } from "./types";
+import { TRAINER_VOICES, type TrainerVoice, type PracticePattern } from "./types";
 import type { TrainerRound } from "./trainer";
 
-export type TrainerReviewFocus = { instrument: Instrument; beat: number };
+export type TrainerReviewFocus = { instrument: TrainerVoice; beat: number };
 export type TrainerReviewReminder = {
   id: string;
   patternId: string;
@@ -16,7 +16,7 @@ export function recommendTrainerWeakSpot(rounds: TrainerRound[], patterns: Pract
   const patternById = new Map(patterns.map(pattern => [pattern.id, pattern]));
   const reliable = rounds.filter(round => round.mode === "scored" && round.result && !round.inputClipped && !round.uncertainDetections && !round.focusedDrill && !round.learningMode && (!round.adaptation || round.adaptation === "standard"))
     .sort((a, b) => b.playedAt.localeCompare(a.playedAt)).slice(0, 20);
-  const metrics = new Map<string, { patternId: string; instrument: Instrument; beat: number; total: number; onTime: number; sourceRoundId: string }>();
+  const metrics = new Map<string, { patternId: string; instrument: TrainerVoice; beat: number; total: number; onTime: number; sourceRoundId: string }>();
   for (const round of reliable) {
     const pattern = patternById.get(round.patternId);
     const spots = round.compactAnalysis?.byBeatVoice;
@@ -63,8 +63,8 @@ export function parseTrainerReviewReminders(raw: string | null): TrainerReviewRe
         typeof reminder.dueAt !== "string" || !Number.isFinite(Date.parse(reminder.dueAt))) return [];
       const repeatDays = reminder.repeatDays === 7 || reminder.repeatDays === 14 ? reminder.repeatDays : 0;
       const focusValue = reminder.focus && typeof reminder.focus === "object" ? reminder.focus as Record<string, unknown> : null;
-      const focus = focusValue && ["kick", "snare", "hihat", "tom", "crash"].includes(String(focusValue.instrument)) && Number.isInteger(focusValue.beat) && Number(focusValue.beat) >= 1 && Number(focusValue.beat) <= 64
-        ? { instrument: focusValue.instrument as Instrument, beat: Number(focusValue.beat) } : undefined;
+      const focus = focusValue && TRAINER_VOICES.includes(focusValue.instrument as TrainerVoice) && Number.isInteger(focusValue.beat) && Number(focusValue.beat) >= 1 && Number(focusValue.beat) <= 64
+        ? { instrument: focusValue.instrument as TrainerVoice, beat: Number(focusValue.beat) } : undefined;
       const sourceRoundId = typeof reminder.sourceRoundId === "string" && reminder.sourceRoundId.length <= 120 ? reminder.sourceRoundId : undefined;
       return [{ id: reminder.id.slice(0, 100), patternId: reminder.patternId.slice(0, 200), patternName: reminder.patternName.slice(0, 80), dueAt: reminder.dueAt, repeatDays, ...(focus ? { focus } : {}), ...(sourceRoundId ? { sourceRoundId } : {}) }];
     });

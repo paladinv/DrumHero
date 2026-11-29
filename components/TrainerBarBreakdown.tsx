@@ -1,7 +1,7 @@
 "use client";
 
 import { summarizeTrainerBars } from "@/lib/trainer-bar-analysis";
-import type { Instrument, PracticePattern, RatedHit } from "@/lib/types";
+import type { TrainerVoice, PracticePattern, RatedHit } from "@/lib/types";
 
 function signedMilliseconds(value: number | null) {
   return value === null ? "—" : `${value > 0 ? "+" : ""}${value} ms`;
@@ -13,7 +13,7 @@ export function TrainerBarBreakdown({ hits, pattern, hasDynamicsTargets, disable
   hasDynamicsTargets: boolean;
   disabled?: boolean;
   onPracticeBar?: (bar: number) => void;
-  onPracticeBarVoice?: (bar: number, instrument: Instrument) => void;
+  onPracticeBarVoice?: (bar: number, instrument: TrainerVoice) => void;
 }) {
   const bars = summarizeTrainerBars(hits, pattern);
   if (!bars.length) return null;

@@ -6,21 +6,32 @@ struct SightSettings: Codable, Equatable {
     var bars = 10
     var meter = "4/4"
     var mixedMeters = false
+    var mixedSubdivisions = false
+    var tempoShape = "steady"
     var articulationFocus: String? = nil
     var dynamicsFocus = false
+    var rudimentFocus: String? = nil
     var triplets = false
     var snareOnly = false
     var focusVoice = "mixed"
     var focusRhythm = "mixed"
     var style = "varied"
     var density = "balanced"
-    var meters: [String] { level == .beginner ? ["4/4"] : level == .intermediate ? ["4/4", "3/4"] : ["4/4", "3/4", "5/4", "7/8"] }
+    var meters: [String] { level == .beginner ? ["4/4"] : level == .intermediate ? ["4/4", "3/4", "2/4", "6/8"] : ["4/4", "3/4", "2/4", "5/4", "6/8", "7/8", "9/8", "12/8"] }
     func bars(forDuration seconds: Int) -> Int {
         let beatsPerBar = mixedMeters ? meters.map(Self.beatsPerBar).reduce(0, +) / Double(meters.count) : Self.beatsPerBar(meter)
         return max(1, min(80, Int(ceil(Double(seconds) * Double(bpm) / (60 * beatsPerBar)))))
     }
-    static func beatsPerBar(_ meter: String) -> Double { meter == "7/8" ? 3.5 : Double(meter.first?.wholeNumberValue ?? 4) }
-    var countAccentBeats: [Double] { meter == "5/4" ? [0, 3] : meter == "7/8" ? [0, 1, 2] : meter == "4/4" ? [0, 2] : [0] }
+    static func numerator(_ meter: String) -> Int { Int(meter.split(separator: "/").first ?? "4") ?? 4 }
+    static func denominator(_ meter: String) -> Int { Int(meter.split(separator: "/").dropFirst().first ?? "4") ?? 4 }
+    static func beatsPerBar(_ meter: String) -> Double { Double(numerator(meter) * 4) / Double(max(1, denominator(meter))) }
+    static func groupStarts(_ meter: String) -> [Double] {
+        switch meter { case "2/4", "3/4": [0]; case "4/4": [0, 2]; case "5/4": [0, 3]; case "6/8": [0, 1.5]; case "7/8": [0, 1, 2]; case "9/8": [0, 1.5, 3]; case "12/8": [0, 1.5, 3, 4.5]; default: [0] }
+    }
+    static func grouping(_ meter: String) -> String {
+        switch meter { case "2/4": "2"; case "3/4": "3"; case "4/4": "2+2"; case "5/4": "3+2"; case "6/8": "3+3"; case "7/8": "2+2+3"; case "9/8": "3+3+3"; case "12/8": "3+3+3+3"; default: meter }
+    }
+    var countAccentBeats: [Double] { Self.groupStarts(meter) }
     var normalized: Self {
         var result = self
         result.bpm = max(40, min(200, bpm))
@@ -30,18 +41,23 @@ struct SightSettings: Codable, Equatable {
         let articulations = ["closed-hat", "open-hat", "pedal-hat", "foot-splash", "ride", "crash", "rimshot", "side-stick"]
         result.articulationFocus = level != .beginner && articulationFocus.map { articulations.contains($0) } == true ? articulationFocus : nil
         result.dynamicsFocus = level == .advanced && dynamicsFocus
-        result.triplets = level == .advanced && triplets && result.meter != "7/8" && !result.mixedMeters
+        result.rudimentFocus = level == .advanced && ["flam", "drag", "buzz-roll", "double-stroke", "paradiddle", "six-stroke-roll", "paradiddle-diddle", "ratamacue", "flam-accent"].contains(rudimentFocus ?? "") ? rudimentFocus : nil
+        result.mixedSubdivisions = level == .advanced && mixedSubdivisions && result.bars > 1 && !result.mixedMeters && Self.denominator(result.meter) == 4 && result.rudimentFocus == nil
+        result.tempoShape = result.bars > 1 && ["steady", "accelerando", "ritardando"].contains(tempoShape) ? tempoShape : "steady"
+        if result.rudimentFocus != nil { result.mixedMeters = false; result.snareOnly = true; result.focusVoice = "snare"; result.style = "varied" }
+        result.triplets = level == .advanced && triplets && Self.denominator(result.meter) == 4 && !result.mixedMeters && !result.mixedSubdivisions && result.rudimentFocus == nil
         result.snareOnly = level == .beginner && snareOnly
         if result.snareOnly { result.focusVoice = "snare" }
         else if !["mixed", "kick", "snare", "hihat", "tom", "crash"].contains(focusVoice) { result.focusVoice = "mixed" }
         let rhythmAvailable = ["mixed", "quarters", "eighths"].contains(focusRhythm)
             || focusRhythm == "sixteenths" && level != .beginner
-            || focusRhythm == "triplets" && level == .advanced && result.meter != "7/8" && !result.mixedMeters
+            || focusRhythm == "triplets" && level == .advanced && Self.denominator(result.meter) == 4 && !result.mixedMeters
         if !rhythmAvailable { result.focusRhythm = "mixed" }
         let styles = level == .beginner ? ["varied", "rock"] : level == .intermediate ? ["varied", "rock", "fill", "half-time", "funk"] : ["varied", "rock", "shuffle", "fill", "half-time", "funk", "latin"]
-        if !styles.contains(style) || style == "shuffle" && (result.meter == "7/8" || result.mixedMeters) { result.style = "varied" }
+        if !styles.contains(style) || style == "shuffle" && (Self.denominator(result.meter) == 8 || result.mixedMeters) { result.style = "varied" }
         if result.mixedMeters && result.focusRhythm == "triplets" { result.focusRhythm = "mixed" }
-        if (result.meter == "7/8" || result.mixedMeters && result.level == .advanced) && result.focusRhythm == "quarters" { result.focusRhythm = "eighths" }
+        if result.mixedSubdivisions { result.articulationFocus = nil; result.focusRhythm = "mixed"; result.style = "varied" }
+        if (Self.denominator(result.meter) == 8 || result.mixedMeters && result.level == .advanced) && result.focusRhythm == "quarters" { result.focusRhythm = "eighths" }
         if result.style == "shuffle" && !["mixed", "triplets"].contains(result.focusRhythm) { result.focusRhythm = "mixed" }
         if !["light", "balanced", "dense"].contains(density) { result.density = "balanced" }
         return result
@@ -51,7 +67,7 @@ struct SightSettings: Codable, Equatable {
         if accuracy >= 88 && (timingSpreadMs.map { $0 <= 55 } ?? true) {
             if next.focusRhythm == "quarters" { next.focusRhythm = "eighths" }
             else if next.focusRhythm == "eighths" && next.level != .beginner { next.focusRhythm = "sixteenths" }
-            else if next.focusRhythm == "sixteenths" && next.level == .advanced && next.meter != "7/8" { next.focusRhythm = "triplets" }
+            else if next.focusRhythm == "sixteenths" && next.level == .advanced && SightSettings.denominator(next.meter) == 4 { next.focusRhythm = "triplets" }
             else if next.style == "varied" && next.density == "light" { next.density = "balanced" }
             else if next.style == "varied" && next.density == "balanced" { next.density = "dense" }
             else if next.bpm < 200 { next.bpm = min(200, next.bpm + 5) }
@@ -69,12 +85,14 @@ struct SightSettings: Codable, Equatable {
         if accuracy < 75 || (timingSpreadMs.map { $0 > 95 } ?? false) { return current < 10 ? (current == 0 ? 5 : 10) : nil }
         return nil
     }
-    private enum CodingKeys: String, CodingKey { case level, bpm, bars, meter, mixedMeters, articulationFocus, dynamicsFocus, triplets, snareOnly, focusVoice, focusRhythm, style, density }
-    init(level: LearnerLevel = .beginner, bpm: Int = 80, bars: Int = 10, meter: String = "4/4", mixedMeters: Bool = false, articulationFocus: String? = nil, dynamicsFocus: Bool = false, triplets: Bool = false, snareOnly: Bool = false, focusVoice: String = "mixed", focusRhythm: String = "mixed", style: String = "varied", density: String = "balanced") {
+    private enum CodingKeys: String, CodingKey { case level, bpm, bars, meter, mixedMeters, mixedSubdivisions, tempoShape, articulationFocus, dynamicsFocus, rudimentFocus, triplets, snareOnly, focusVoice, focusRhythm, style, density }
+    init(level: LearnerLevel = .beginner, bpm: Int = 80, bars: Int = 10, meter: String = "4/4", mixedMeters: Bool = false, mixedSubdivisions: Bool = false, tempoShape: String = "steady", articulationFocus: String? = nil, dynamicsFocus: Bool = false, rudimentFocus: String? = nil, triplets: Bool = false, snareOnly: Bool = false, focusVoice: String = "mixed", focusRhythm: String = "mixed", style: String = "varied", density: String = "balanced") {
         self.level = level; self.bpm = bpm; self.bars = bars; self.meter = meter
         self.mixedMeters = mixedMeters
+        self.mixedSubdivisions = mixedSubdivisions; self.tempoShape = tempoShape
         self.articulationFocus = articulationFocus
         self.dynamicsFocus = dynamicsFocus
+        self.rudimentFocus = rudimentFocus
         self.triplets = triplets; self.snareOnly = snareOnly; self.focusVoice = focusVoice
         self.focusRhythm = focusRhythm; self.style = style; self.density = density
     }
@@ -85,8 +103,11 @@ struct SightSettings: Codable, Equatable {
         bars = try values.decodeIfPresent(Int.self, forKey: .bars) ?? 2
         meter = try values.decodeIfPresent(String.self, forKey: .meter) ?? "4/4"
         mixedMeters = try values.decodeIfPresent(Bool.self, forKey: .mixedMeters) ?? false
+        mixedSubdivisions = try values.decodeIfPresent(Bool.self, forKey: .mixedSubdivisions) ?? false
+        tempoShape = try values.decodeIfPresent(String.self, forKey: .tempoShape) ?? "steady"
         articulationFocus = try values.decodeIfPresent(String.self, forKey: .articulationFocus)
         dynamicsFocus = try values.decodeIfPresent(Bool.self, forKey: .dynamicsFocus) ?? false
+        rudimentFocus = try values.decodeIfPresent(String.self, forKey: .rudimentFocus)
         triplets = try values.decodeIfPresent(Bool.self, forKey: .triplets) ?? false
         snareOnly = try values.decodeIfPresent(Bool.self, forKey: .snareOnly) ?? false
         focusVoice = try values.decodeIfPresent(String.self, forKey: .focusVoice) ?? "mixed"
@@ -97,7 +118,7 @@ struct SightSettings: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(level, forKey: .level); try values.encode(bpm, forKey: .bpm); try values.encode(bars, forKey: .bars)
-        try values.encode(meter, forKey: .meter); try values.encode(mixedMeters, forKey: .mixedMeters); try values.encode(articulationFocus, forKey: .articulationFocus); try values.encode(dynamicsFocus, forKey: .dynamicsFocus); try values.encode(triplets, forKey: .triplets); try values.encode(snareOnly, forKey: .snareOnly)
+        try values.encode(meter, forKey: .meter); try values.encode(mixedMeters, forKey: .mixedMeters); try values.encode(mixedSubdivisions, forKey: .mixedSubdivisions); try values.encode(tempoShape, forKey: .tempoShape); try values.encode(articulationFocus, forKey: .articulationFocus); try values.encode(dynamicsFocus, forKey: .dynamicsFocus); try values.encode(rudimentFocus, forKey: .rudimentFocus); try values.encode(triplets, forKey: .triplets); try values.encode(snareOnly, forKey: .snareOnly)
         try values.encode(focusVoice, forKey: .focusVoice); try values.encode(focusRhythm, forKey: .focusRhythm); try values.encode(style, forKey: .style); try values.encode(density, forKey: .density)
     }
 }
@@ -109,6 +130,7 @@ struct SightExercise: Codable {
     var beatsPerBar: Double
     var stepsPerBar: Int
     var barMeters: [String]? = nil
+    var beatSubdivisions: [Int]? = nil
     var hits: [PatternHit]
     var sourceLabel: String? = nil
     var meters: [String] { barMeters?.count == settings.bars ? barMeters! : Array(repeating: settings.meter, count: settings.bars) }
@@ -125,11 +147,45 @@ struct SightExercise: Codable {
         guard !barBeatStarts.isEmpty else { return 0 }
         return max(0, min(settings.bars - 1, barBeatStarts.lastIndex(where: { $0 <= beat }) ?? 0))
     }
-    var duration: TimeInterval { totalBeats * 60 / Double(settings.bpm) }
+    func bpm(forBar bar: Int) -> Int {
+        let base = settings.bpm
+        let end = settings.tempoShape == "accelerando" ? min(200, base + 20) : settings.tempoShape == "ritardando" ? max(40, base - 20) : base
+        let progress = settings.bars <= 1 ? 0.0 : Double(max(0, min(settings.bars - 1, bar))) / Double(settings.bars - 1)
+        return Int((Double(base) + Double(end - base) * progress).rounded())
+    }
+    func time(atBeat beat: Double) -> TimeInterval {
+        var elapsed = 0.0
+        for bar in 0..<settings.bars {
+            let length = beatsForBar(bar), local = beat - startBeatForBar(bar), tempo = Double(bpm(forBar: bar))
+            if local <= 0 { return elapsed }
+            if local <= length { return elapsed + local * 60 / tempo }
+            elapsed += length * 60 / tempo
+        }
+        return elapsed
+    }
+    func beat(atTime time: TimeInterval) -> Double {
+        var elapsed = max(0, time), beatStart = 0.0
+        for bar in 0..<settings.bars {
+            let beats = beatsForBar(bar), tempo = Double(bpm(forBar: bar)), duration = beats * 60 / tempo
+            if elapsed <= duration || bar == settings.bars - 1 { return beatStart + min(beats, elapsed * tempo / 60) }
+            elapsed -= duration; beatStart += beats
+        }
+        return totalBeats
+    }
+    func time(atStep step: Int) -> TimeInterval {
+        let bar = max(0, min(settings.bars - 1, barStepStarts.lastIndex(where: { $0 <= step }) ?? 0))
+        let local = step - startStepForBar(bar)
+        return time(atBeat: startBeatForBar(bar) + Double(local) * 4 / Double(subdivision))
+    }
+    func grid(forStep step: Int) -> Int? {
+        guard subdivision == 48, let beatSubdivisions, !beatSubdivisions.isEmpty else { return nil }
+        return beatSubdivisions[max(0, min(beatSubdivisions.count - 1, step / 12))]
+    }
+    var duration: TimeInterval { time(atBeat: totalBeats) }
     var stepDuration: TimeInterval { 60 / Double(settings.bpm) * 4 / Double(subdivision) }
     var fingerprint: String {
         let meterSignature = meters.allSatisfy { $0 == meters.first } ? (meters.first ?? settings.meter) : meters.joined(separator: "-")
-        return "\(meterSignature):\(subdivision):" + hits.map { "\($0.step)/\($0.instrument.rawValue)/\($0.accent ? 1 : 0)\($0.midiArticulationTarget.map { "/\($0)" } ?? "")\($0.velocityTarget.map { "/v\($0)" } ?? "")" }.joined(separator: ",")
+        return "\(meterSignature):\(subdivision):\(settings.rudimentFocus ?? ""):\(settings.tempoShape):\(beatSubdivisions?.map { String($0) }.joined(separator: "-") ?? ""):" + hits.map { "\($0.step)/\($0.instrument.rawValue)/\($0.accent ? 1 : 0)\($0.articulation.map { "/\($0)" } ?? "")\($0.sticking.map { "/\($0)" } ?? "")\($0.midiArticulationTarget.map { "/\($0)" } ?? "")\($0.velocityTarget.map { "/v\($0)" } ?? "")" }.joined(separator: ",")
     }
     var pattern: PracticePattern { PracticePattern(id: "sight-v\(version)-\(seed)", name: sourceLabel ?? "Sight reading", level: settings.level, description: "Read and play", subdivision: subdivision, beats: totalBeats, defaultBpm: settings.bpm, tempoRange: [40, 200], hits: hits) }
     func repeatingBar(_ sourceBar: Int) -> Self {
@@ -142,8 +198,12 @@ struct SightExercise: Codable {
         repeated += sourceHits.map { hit in var copy = hit; copy.step += length; return copy }
         repeated.sort { $0.step != $1.step ? $0.step < $1.step : DrumVoice.allCases.firstIndex(of: $0.instrument)! < DrumVoice.allCases.firstIndex(of: $1.instrument)! }
         var drillSettings = settings; drillSettings.bars = 2; drillSettings.meter = meter; drillSettings.mixedMeters = false
-        let version = drillSettings.dynamicsFocus ? 4 : drillSettings.articulationFocus == nil ? 1 : 3
-        return Self(version: version, seed: seed, settings: drillSettings, subdivision: subdivision, beatsPerBar: SightSettings.beatsPerBar(meter), stepsPerBar: length, barMeters: [meter, meter], hits: repeated, sourceLabel: sourceLabel)
+        let beatStart = Int(startBeatForBar(bar).rounded()), beatCount = Int(beatsForBar(bar).rounded())
+        let sourceGrid = beatSubdivisions.map { Array($0[beatStart..<min($0.count, beatStart + beatCount)]) }
+        let drillGrid = sourceGrid.map { $0 + $0 }
+        drillSettings.mixedSubdivisions = drillGrid != nil
+        let version = drillSettings.mixedSubdivisions ? 6 : drillSettings.rudimentFocus != nil ? 5 : drillSettings.dynamicsFocus ? 4 : drillSettings.articulationFocus == nil ? 1 : 3
+        return Self(version: version, seed: seed, settings: drillSettings, subdivision: subdivision, beatsPerBar: SightSettings.beatsPerBar(meter), stepsPerBar: length, barMeters: [meter, meter], beatSubdivisions: drillGrid, hits: repeated, sourceLabel: sourceLabel)
     }
     func repeatingRange(_ startBar: Int, _ endBar: Int, repeats: Int = 2) -> Self {
         let start = min(settings.bars - 1, max(0, startBar)), count = min(4, max(2, repeats))
@@ -157,45 +217,53 @@ struct SightExercise: Codable {
         var drillSettings = settings; drillSettings.bars = rangeBars * count
         let repeatedMeters = Array(repeating: sourceMeters, count: count).flatMap { $0 }
         drillSettings.meter = repeatedMeters.first ?? settings.meter; drillSettings.mixedMeters = Set(repeatedMeters).count > 1
-        let version = drillSettings.dynamicsFocus ? 4 : drillSettings.articulationFocus != nil ? 3 : drillSettings.mixedMeters ? 2 : 1
-        return Self(version: version, seed: seed, settings: drillSettings.normalized, subdivision: subdivision, beatsPerBar: SightSettings.beatsPerBar(repeatedMeters.first ?? settings.meter), stepsPerBar: Int((SightSettings.beatsPerBar(repeatedMeters.first ?? settings.meter) * Double(subdivision) / 4).rounded()), barMeters: repeatedMeters, hits: repeated, sourceLabel: sourceLabel)
+        let sourceBeatStart = Int(startBeatForBar(start).rounded()), sourceBeatEnd = Int((startBeatForBar(end) + beatsForBar(end)).rounded())
+        let sourceGrid = beatSubdivisions.map { Array($0[sourceBeatStart..<min($0.count, sourceBeatEnd)]) }
+        let drillGrid = sourceGrid.map { source in (0..<count).flatMap { _ in source } }
+        drillSettings.mixedSubdivisions = drillGrid != nil && Set(repeatedMeters).count == 1
+        let version = drillSettings.mixedSubdivisions ? 6 : drillSettings.rudimentFocus != nil ? 5 : drillSettings.dynamicsFocus ? 4 : drillSettings.articulationFocus != nil ? 3 : drillSettings.mixedMeters ? 2 : 1
+        return Self(version: version, seed: seed, settings: drillSettings.normalized, subdivision: subdivision, beatsPerBar: SightSettings.beatsPerBar(repeatedMeters.first ?? settings.meter), stepsPerBar: Int((SightSettings.beatsPerBar(repeatedMeters.first ?? settings.meter) * Double(subdivision) / 4).rounded()), barMeters: repeatedMeters, beatSubdivisions: drillGrid, hits: repeated, sourceLabel: sourceLabel)
     }
     static func fromPattern(_ pattern: PracticePattern, settings: SightSettings, seed: UInt32) -> Self? {
-        guard let meter = pattern.meter, ["4/4", "3/4", "5/4", "7/8"].contains(where: { meter.hasPrefix($0) }), [4, 8, 12, 16].contains(pattern.subdivision) else { return nil }
-        let normalizedMeter = ["4/4", "3/4", "5/4", "7/8"].first { meter.hasPrefix($0) }!
-        if normalizedMeter == "7/8" && pattern.subdivision % 8 != 0 { return nil }
-        let beats = normalizedMeter == "7/8" ? 3.5 : Double(normalizedMeter.first?.wholeNumberValue ?? 4)
+        let supportedMeters = ["12/8", "9/8", "7/8", "6/8", "5/4", "4/4", "3/4", "2/4"]
+        guard let meter = pattern.meter, supportedMeters.contains(where: { meter.hasPrefix($0) }), [4, 8, 12, 16].contains(pattern.subdivision) else { return nil }
+        let normalizedMeter = supportedMeters.first { meter.hasPrefix($0) }!
+        if SightSettings.denominator(normalizedMeter) == 8 && pattern.subdivision % 8 != 0 { return nil }
+        let beats = SightSettings.beatsPerBar(normalizedMeter)
         let steps = Int((beats * Double(pattern.subdivision) / 4).rounded())
         let sourceBars = Int(((pattern.beats + 0.00001) / beats).rounded(.down))
         guard sourceBars > 0, steps > 0 else { return nil }
         let bars = min(settings.bars, sourceBars), choices = max(1, sourceBars - bars + 1), offset = Int(seed % UInt32(choices)) * steps
         let hits = pattern.hits.filter { DrumVoice.allCases.contains($0.instrument) && $0.step >= offset && $0.step < offset + bars * steps }.map { hit in var copy = hit; copy.step -= offset; return copy }.sorted { $0.step != $1.step ? $0.step < $1.step : DrumVoice.allCases.firstIndex(of: $0.instrument)! < DrumVoice.allCases.firstIndex(of: $1.instrument)! }
         guard !hits.isEmpty else { return nil }
-        var config = settings; config.level = pattern.level; config.meter = normalizedMeter; config.bars = bars; config.bpm = max(40, min(200, settings.bpm)); config.mixedMeters = false; config.articulationFocus = nil
+        var config = settings; config.level = pattern.level; config.meter = normalizedMeter; config.bars = bars; config.bpm = max(40, min(200, settings.bpm)); config.mixedMeters = false; config.mixedSubdivisions = false; config.articulationFocus = nil; config.rudimentFocus = nil
         var resultHits = hits
         applyDynamicsTargets(&resultHits, settings: config.normalized)
         return Self(version: config.dynamicsFocus ? 4 : config.articulationFocus == nil ? 1 : 3, seed: seed, settings: config.normalized, subdivision: pattern.subdivision, beatsPerBar: beats, stepsPerBar: steps, hits: resultHits, sourceLabel: String(pattern.name.prefix(160)))
     }
     static func fromTemplate(_ template: SightCustomTemplate, settings: SightSettings, seed: UInt32) -> Self {
         var config = settings
-        config.level = template.level; config.meter = template.meter; config.mixedMeters = false
-        config.articulationFocus = nil; config.bars = max(1, min(80, settings.bars))
+        config.level = template.level; config.meter = template.meter; config.mixedMeters = false; config.mixedSubdivisions = false
+        config.articulationFocus = nil; config.rudimentFocus = nil; config.bars = max(1, min(80, settings.bars))
         config = config.normalized
         let stepsPerBar = Int((template.beats * Double(template.subdivision) / 4).rounded())
-        var hits = (0..<config.bars).flatMap { bar in template.hits.map { hit in var copy = hit; copy.step += bar * stepsPerBar; return copy } }
+        let phraseBars = template.bars ?? 1, phraseSteps = stepsPerBar * phraseBars
+        var hits = (0..<Int(ceil(Double(config.bars) / Double(phraseBars)))).flatMap { repeatIndex in template.hits.map { hit in var copy = hit; copy.step += repeatIndex * phraseSteps; return copy } }
+            .filter { $0.step < config.bars * stepsPerBar }
         applyDynamicsTargets(&hits, settings: config)
-        return Self(version: config.dynamicsFocus ? 4 : 1, seed: seed, settings: config, subdivision: template.subdivision,
+        return Self(version: config.rudimentFocus != nil ? 5 : config.dynamicsFocus ? 4 : 1, seed: seed, settings: config, subdivision: template.subdivision,
                     beatsPerBar: template.beats, stepsPerBar: stepsPerBar,
                     hits: hits.sorted { $0.step != $1.step ? $0.step < $1.step : DrumVoice.allCases.firstIndex(of: $0.instrument)! < DrumVoice.allCases.firstIndex(of: $1.instrument)! }, sourceLabel: template.name)
     }
     static func generate(_ settings: SightSettings, seed: UInt32, previous: String? = nil) -> Self {
         let config = settings.normalized
+        if config.mixedSubdivisions { return generateMixedSubdivisions(config, seed: seed, previous: previous) }
         if config.mixedMeters { return generateMixed(config, seed: seed, previous: previous) }
         var actualSeed = seed
         for attempt in 0...100 {
             var state = actualSeed
             func next(_ maximum: Int) -> Int { state = state &* 1664525 &+ 1013904223; return Int(Double(state) / 4294967296 * Double(maximum)) }
-            let beats = config.meter == "7/8" ? 3.5 : Double(String(config.meter.prefix(1)))!
+            let beats = SightSettings.beatsPerBar(config.meter)
             let subdivision = config.style == "shuffle" ? 12 : config.focusRhythm == "quarters" ? 4 : config.focusRhythm == "eighths" ? 8 : config.focusRhythm == "sixteenths" ? 16 : config.focusRhythm == "triplets" ? 12 : config.triplets ? 12 : config.level == .beginner ? (actualSeed % 2 == 0 ? 4 : 8) : 16
             let steps = Int((beats * Double(subdivision) / 4).rounded())
             let unit = subdivision / 4
@@ -206,6 +274,25 @@ struct SightExercise: Codable {
                 : (config.density == "light" ? [[0], [0, 2], [2], []] : [[0, 1, 2, 3], [0, 2, 3], [0, 1, 3], [1, 2, 3]])
             var hits: [PatternHit] = []
             for bar in 0..<config.bars {
+                if let rudiment = config.rudimentFocus {
+                    let start = bar * steps
+                    let sequence: [String] = switch rudiment {
+                    case "paradiddle": ["R", "L", "R", "R", "L", "R", "L", "L"]
+                    case "six-stroke-roll": ["R", "L", "L", "R", "R", "L"]
+                    case "paradiddle-diddle": ["R", "L", "R", "R", "L", "L"]
+                    case "ratamacue": ["R", "L", "R", "L", "R", "L"]
+                    case "flam-accent": ["R", "L", "R", "L"]
+                    case "double-stroke": ["R", "R", "L", "L"]
+                    default: ["R", "R", "L", "L"]
+                    }
+                    let offsets = rudiment == "double-stroke" ? [0, 1, 4, 5] : sequence.indices.map { $0 * steps / sequence.count }
+                    for (index, offset) in offsets.enumerated() {
+                        let articulation = rudiment == "flam" || rudiment == "flam-accent" && index % 2 == 0 ? "flam" : rudiment == "drag" || rudiment == "ratamacue" && index == 0 ? "drag" : rudiment == "buzz-roll" ? "buzz" : nil
+                        let accent = ["six-stroke-roll", "paradiddle-diddle", "ratamacue"].contains(rudiment) && (index == 0 || index == 3) || rudiment == "flam-accent" && index % 2 == 0
+                        hits.append(PatternHit(step: start + min(steps - 1, offset), instrument: .snare, accent: accent, articulation: articulation, sticking: sequence[index % sequence.count]))
+                    }
+                    continue
+                }
                 if ["half-time", "funk", "latin"].contains(config.style) {
                     let beatsInBar = Int(ceil(beats)), offbeat = unit / 2
                     let handVoice = DrumVoice(rawValue: config.focusVoice).flatMap { $0 == .kick || $0 == .hihat ? nil : $0 } ?? .snare
@@ -274,12 +361,72 @@ struct SightExercise: Codable {
             Self.applyArticulationTargets(&hits, settings: config, starts: (0..<config.bars).map { $0 * steps }, lengths: Array(repeating: steps, count: config.bars))
             Self.applyDynamicsTargets(&hits, settings: config)
             hits.sort { $0.step != $1.step ? $0.step < $1.step : DrumVoice.allCases.firstIndex(of: $0.instrument)! < DrumVoice.allCases.firstIndex(of: $1.instrument)! }
-            let version = config.dynamicsFocus ? 4 : config.articulationFocus == nil ? 1 : 3
+            let version = config.rudimentFocus != nil ? 5 : config.dynamicsFocus ? 4 : config.articulationFocus == nil ? 1 : 3
             let exercise = Self(version: version, seed: actualSeed, settings: config, subdivision: subdivision, beatsPerBar: beats, stepsPerBar: steps, hits: hits)
             if previous == nil || previous != exercise.fingerprint || attempt == 100 { return exercise }
             actualSeed = actualSeed &+ 1
         }
         preconditionFailure("Bounded generation must return")
+    }
+    private static func generateMixedSubdivisions(_ config: SightSettings, seed: UInt32, previous: String?) -> Self {
+        var actualSeed = seed
+        let beatsPerBar = SightSettings.beatsPerBar(config.meter)
+        let integerBeats = Int(beatsPerBar.rounded())
+        let stepsPerBar = integerBeats * 12
+        let grids = [8, 12, 16]
+        let templates: [Int: [[Int]]] = [
+            8: config.density == "light" ? [[0], [0], [1], []] : [[0], [0, 1], [1], []],
+            12: config.density == "light" ? [[0], [0, 2], [2], []] : [[0, 2], [0, 1, 2], [1], []],
+            16: config.density == "light" ? [[0], [0, 2], [2], []] : [[0, 2], [0, 1, 3], [1, 2], [3], []]
+        ]
+        for attempt in 0...100 {
+            var state = actualSeed
+            func next(_ maximum: Int) -> Int {
+                state = state &* 1664525 &+ 1013904223
+                return Int(Double(state) / 4_294_967_296 * Double(maximum))
+            }
+            var beatSubdivisions: [Int] = []
+            var hits: [PatternHit] = []
+            for bar in 0..<config.bars {
+                let barStart = bar * stepsPerBar
+                for beat in 0..<integerBeats {
+                    let subdivision = grids[next(grids.count)]
+                    beatSubdivisions.append(subdivision)
+                    let slotSpacing = 48 / subdivision
+                    let chosen = templates[subdivision]![next(templates[subdivision]!.count)]
+                    for slot in chosen {
+                        let step = barStart + beat * 12 + slot * slotSpacing
+                        let atStep = hits.filter { $0.step == step }
+                        let instrument: DrumVoice
+                        if config.focusVoice != "mixed" { instrument = DrumVoice(rawValue: config.focusVoice) ?? .snare }
+                        else if config.snareOnly { instrument = .snare }
+                        else { instrument = DrumVoice.allCases[next(DrumVoice.allCases.count)] }
+                        guard atStep.count < 3, !atStep.contains(where: { $0.instrument == instrument }) else { continue }
+                        var note = PatternHit(step: step, instrument: instrument, accent: beat == 0 && slot == 0 && bar % 2 == 0)
+                        note.sightSubdivision = subdivision
+                        hits.append(note)
+                        if config.focusVoice == "mixed", !config.snareOnly, slot == 0, next(4) == 0, atStep.count < 2,
+                           !hits.contains(where: { $0.step == step && $0.instrument == .kick }) {
+                            var kick = PatternHit(step: step, instrument: .kick)
+                            kick.sightSubdivision = subdivision
+                            hits.append(kick)
+                        }
+                    }
+                }
+                if !hits.contains(where: { $0.step >= barStart && $0.step < barStart + stepsPerBar }) {
+                    var fallback = PatternHit(step: barStart, instrument: config.focusVoice == "mixed" ? .snare : (DrumVoice(rawValue: config.focusVoice) ?? .snare))
+                    fallback.sightSubdivision = beatSubdivisions[bar * integerBeats]
+                    hits.append(fallback)
+                }
+            }
+            Self.applyArticulationTargets(&hits, settings: config, starts: (0..<config.bars).map { $0 * stepsPerBar }, lengths: Array(repeating: stepsPerBar, count: config.bars))
+            Self.applyDynamicsTargets(&hits, settings: config)
+            hits.sort { $0.step != $1.step ? $0.step < $1.step : DrumVoice.allCases.firstIndex(of: $0.instrument)! < DrumVoice.allCases.firstIndex(of: $1.instrument)! }
+            let exercise = Self(version: 6, seed: actualSeed, settings: config, subdivision: 48, beatsPerBar: beatsPerBar, stepsPerBar: stepsPerBar, beatSubdivisions: beatSubdivisions, hits: hits)
+            if previous == nil || previous != exercise.fingerprint || attempt == 100 { return exercise }
+            actualSeed &+= 1
+        }
+        preconditionFailure("Bounded mixed-subdivision generation must return")
     }
     private static func generateMixed(_ config: SightSettings, seed: UInt32, previous: String?) -> Self {
         var actualSeed = seed
@@ -307,7 +454,7 @@ struct SightExercise: Codable {
             let first = generate(firstSettings, seed: actualSeed)
             hits.sort { $0.step != $1.step ? $0.step < $1.step : DrumVoice.allCases.firstIndex(of: $0.instrument)! < DrumVoice.allCases.firstIndex(of: $1.instrument)! }
             Self.applyDynamicsTargets(&hits, settings: config)
-            let version = config.dynamicsFocus ? 4 : config.articulationFocus == nil ? 2 : 3
+            let version = config.rudimentFocus != nil ? 5 : config.dynamicsFocus ? 4 : config.articulationFocus == nil ? 2 : 3
             let exercise = Self(version: version, seed: actualSeed, settings: config, subdivision: first.subdivision, beatsPerBar: SightSettings.beatsPerBar(barMeters[0]), stepsPerBar: Int((SightSettings.beatsPerBar(barMeters[0]) * Double(first.subdivision) / 4).rounded()), barMeters: barMeters, hits: hits)
             if previous == nil || previous != exercise.fingerprint || retry == 99 { return exercise }
             actualSeed &+= 1
@@ -355,9 +502,16 @@ struct SightExercise: Codable {
     }
     var accessibleDescription: String {
         let unitsPerBeat = subdivision / 4
-        func label(_ localStep: Int) -> String {
+        func label(_ bar: Int, _ localStep: Int) -> String {
             let beat = localStep / unitsPerBeat + 1
             let within = localStep % unitsPerBeat
+            if subdivision == 48 {
+                let grid = grid(forStep: startStepForBar(bar) + localStep) ?? 16
+                let spacing = 48 / grid, slot = (within / spacing) + 1
+                if grid == 8 { return slot == 1 ? "beat \(beat)" : "beat \(beat) and" }
+                if grid == 12 { return "beat \(beat), triplet \(slot)" }
+                return "beat \(beat), \(["", "e", "and", "a"][min(3, slot - 1)])"
+            }
             if within == 0 { return "beat \(beat)" }
             if subdivision == 8 { return "beat \(beat) and" }
             if subdivision == 12 { return "beat \(beat), triplet \(within + 1)" }
@@ -365,10 +519,17 @@ struct SightExercise: Codable {
         }
         return (0..<settings.bars).map { bar in
             let barStart = startStepForBar(bar), barSteps = stepsForBar(bar)
-            let events = (0..<barSteps).map { localStep in
+            let positions: [Int]
+            if subdivision == 48 {
+                positions = (0..<(Int(beatsForBar(bar).rounded()))).flatMap { beat in
+                    let grid = grid(forStep: barStart + beat * 12) ?? 16
+                    return (0..<(grid / 4)).map { beat * 12 + $0 * (48 / grid) }
+                }
+            } else { positions = Array(0..<barSteps) }
+            let events = positions.map { localStep in
                 let notes = hits.filter { $0.step == barStart + localStep }
                 let content = notes.isEmpty ? "rest" : notes.map { "\($0.instrument.title)\($0.velocityTarget.map { $0 <= 50 ? ", ghost stroke" : $0 >= 100 ? ", accented stroke" : ", normal stroke" } ?? ($0.accent ? ", accent" : ""))\($0.midiArticulationTarget.map { ", \($0.replacingOccurrences(of: "-", with: " "))" } ?? "")" }.joined(separator: " and ")
-                return "\(label(localStep)): \(content)"
+                return "\(label(bar, localStep)): \(content)"
             }
             return "Bar \(bar + 1), \(meterForBar(bar)): \(events.joined(separator: "; "))."
         }.joined(separator: " ")
@@ -387,6 +548,7 @@ struct SightAttempt: Codable, Identifiable {
     var score: Int
     var accuracy: Int
     var dynamicAccuracy: Int? = nil
+    var rudimentAccuracy: Int? = nil
     var contextErrors: [SightContextError]? = nil
     var meanOffsetMs: Int?
     var misses: Int
@@ -410,10 +572,10 @@ struct SightAttempt: Codable, Identifiable {
     var inputCalibrationAgeDays: Int? = nil
     var inputTimingCorrectionMs: Int? = nil
     var valid: Bool {
-        (version == 1 || version == 2 || version == 3 || version == 4) && (!settings.mixedMeters || version >= 2) && (settings.articulationFocus == nil || version >= 3) && (!settings.dynamicsFocus || version >= 4) && settings == settings.normalized && ["keyboard", "touch", "midi", "audio-voices"].contains(source) && ["reading", "practice", "assisted"].contains(classification)
+        (version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6) && (!settings.mixedMeters || version >= 2) && (settings.articulationFocus == nil || version >= 3) && (!settings.dynamicsFocus || version >= 4) && (settings.rudimentFocus == nil || version >= 5) && (!settings.mixedSubdivisions || version >= 6) && settings == settings.normalized && ["keyboard", "touch", "midi", "audio-voices"].contains(source) && ["reading", "practice", "assisted"].contains(classification)
             && (targetPlayback != true || classification == "assisted") && (0...100).contains(score) && (0...100).contains(accuracy)
             && (meanOffsetMs == nil || (-100...100).contains(meanOffsetMs!)) && (timingSpreadMs == nil || (0...100).contains(timingSpreadMs!))
-            && (dynamicAccuracy == nil || (0...100).contains(dynamicAccuracy!)) && (contextErrors == nil || contextErrors!.count <= 5 && contextErrors!.allSatisfy(\.valid))
+            && (dynamicAccuracy == nil || (0...100).contains(dynamicAccuracy!)) && (rudimentAccuracy == nil || (0...100).contains(rudimentAccuracy!)) && (contextErrors == nil || contextErrors!.count <= 5 && contextErrors!.allSatisfy(\.valid))
             && (pulseRecovery == nil || (0...100).contains(pulseRecovery!)) && (confidence == nil || (1...5).contains(confidence!))
             && (inputCalibrationSpreadMs == nil || (0...240).contains(inputCalibrationSpreadMs!)) && (inputCalibrationAgeDays == nil || (0...100000).contains(inputCalibrationAgeDays!))
             && (inputTimingCorrectionMs == nil || (-250...250).contains(inputTimingCorrectionMs!)) && (earlyHits == nil || (0...100000).contains(earlyHits!))
@@ -437,31 +599,55 @@ struct SightCustomTemplate: Codable, Identifiable, Hashable {
     var meter: String
     var subdivision: Int
     var beats: Double
+    var bars: Int? = nil
     var hits: [PatternHit]
     var createdAt: String
     var valid: Bool {
         !id.isEmpty && id.count <= 100 && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 80 &&
         SightSettings(level: level, meter: meter).meters.contains(meter) && [4, 8, 12, 16].contains(subdivision) &&
-        !(level != .advanced && (subdivision == 12 || subdivision == 16)) && !(meter == "7/8" && subdivision % 8 != 0) &&
-        abs(beats - SightSettings.beatsPerBar(meter)) < 0.0001 && (1...120).contains(hits.count) &&
-        parsePortableTemplateDate(createdAt) && hits.allSatisfy { $0.step >= 0 && $0.step < Int((beats * Double(subdivision) / 4).rounded()) } &&
+        !(level == .beginner && (subdivision == 12 || subdivision == 16)) && !(level != .advanced && subdivision == 12) && !(SightSettings.denominator(meter) == 8 && subdivision % 8 != 0) &&
+        abs(beats - SightSettings.beatsPerBar(meter)) < 0.0001 && [1, 2, 4].contains(bars ?? 1) && (1...480).contains(hits.count) &&
+        parsePortableTemplateDate(createdAt) && hits.allSatisfy { $0.step >= 0 && $0.step < Int((beats * Double(subdivision) / 4).rounded()) * (bars ?? 1) } &&
         Set(hits.map { "\($0.step)/\($0.instrument.rawValue)" }).count == hits.count &&
         Set(hits.map(\.step)).allSatisfy { step in hits.filter { $0.step == step }.count <= 3 }
     }
-    static func from(exercise: SightExercise, name: String) -> Self? {
+    static func from(exercise: SightExercise, name: String, bars requestedBars: Int = 1) -> Self? {
         guard let meter = exercise.meters.first, [4, 8, 12, 16].contains(exercise.subdivision) else { return nil }
-        let start = exercise.startStepForBar(0), end = start + exercise.stepsForBar(0)
+        let phraseBars = min(max(1, requestedBars), min(4, exercise.settings.bars))
+        guard exercise.meters.prefix(phraseBars).allSatisfy({ $0 == meter }) else { return nil }
+        let start = exercise.startStepForBar(0), end = start + (0..<phraseBars).map(exercise.stepsForBar).reduce(0, +)
         let hits = exercise.hits.filter { $0.step >= start && $0.step < end }.map { hit in var copy = hit; copy.step -= start; return copy }
         let value = Self(id: UUID().uuidString.lowercased(), name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)), level: exercise.settings.level,
-                         meter: meter, subdivision: exercise.subdivision, beats: SightSettings.beatsPerBar(meter), hits: hits, createdAt: ISO8601DateFormatter().string(from: .now))
+                         meter: meter, subdivision: exercise.subdivision, beats: SightSettings.beatsPerBar(meter), bars: phraseBars, hits: hits, createdAt: ISO8601DateFormatter().string(from: .now))
         return value.valid ? value : nil
     }
+}
+struct SightPhrasePack: Codable {
+    var version = 1
+    var name: String
+    var templates: [SightCustomTemplate]
+    var valid: Bool { version == 1 && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 80 && (1...20).contains(templates.count) && templates.allSatisfy(\.valid) }
 }
 private func parsePortableTemplateDate(_ value: String) -> Bool {
     let formatter = ISO8601DateFormatter()
     return formatter.date(from: value) != nil || { formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return formatter.date(from: value) != nil }()
 }
 enum SightAnalytics {
+    static func rudimentAccuracy(exercise: SightExercise, rated: [RatedHit]) -> Int? {
+        guard exercise.settings.rudimentFocus != nil else { return nil }
+        var targets = 0, matched = 0
+        for hit in exercise.hits where hit.sticking != nil {
+            let strokes = hit.articulation == "flam" ? 2 : hit.articulation == "drag" ? 3 : hit.articulation == "buzz" ? 4 : 1
+            targets += strokes
+            matched += rated.filter { row in
+                row.step == hit.step && row.instrument == hit.instrument && row.handTarget == hit.sticking &&
+                    (row.rating == .great || row.rating == .good) && (row.handPlayed == nil || row.handPlayed == hit.sticking)
+            }.count
+        }
+        guard targets > 0 else { return nil }
+        return Int((Double(min(targets, matched)) * 100 / Double(targets)).rounded())
+    }
+
     static func dynamicAccuracy(exercise: SightExercise, rated: [RatedHit]) -> Int? {
         guard exercise.settings.dynamicsFocus else { return nil }
         let targets = exercise.hits.filter { $0.velocityTarget != nil }
@@ -487,11 +673,7 @@ enum SightAnalytics {
             let local = step - exercise.startStepForBar(bar)
             let meter = exercise.meterForBar(bar)
             if local == 0 { counts["barline-entry", default: 0] += 1 }
-            let groupStartSteps: Set<Int> = meter == "7/8"
-                ? Set([0, 2 * exercise.subdivision / 8, 4 * exercise.subdivision / 8])
-                : meter == "5/4" ? Set([0, 3 * unitsPerBeat])
-                : meter == "4/4" ? Set([0, 2 * unitsPerBeat])
-                : Set((0..<Int(ceil(SightSettings.beatsPerBar(meter)))).map { $0 * unitsPerBeat })
+            let groupStartSteps = Set(SightSettings.groupStarts(meter).map { Int(($0 * Double(unitsPerBeat)).rounded()) })
             if groupStartSteps.contains(local) { counts["group-entry", default: 0] += 1 }
             if local % unitsPerBeat != 0 { counts["offbeat", default: 0] += 1 }
             if local > 0 && !exercise.hits.contains(where: { $0.step == step - 1 }) { counts["after-rest", default: 0] += 1 }
@@ -527,7 +709,7 @@ enum SightAnalytics {
     }
 
     static func supportedRhythms(level: LearnerLevel, meter: String) -> [String] {
-        ["quarters", "eighths"] + (level == .beginner ? [] : ["sixteenths"]) + (level == .advanced && meter != "7/8" ? ["triplets"] : [])
+        ["quarters", "eighths"] + (level == .beginner ? [] : ["sixteenths"]) + (level == .advanced && SightSettings.denominator(meter) == 4 ? ["triplets"] : [])
     }
 
     static func leastPracticedSettings(current: SightSettings, history: [SightAttempt]) -> SightSettings {
@@ -579,7 +761,7 @@ enum SightAnalytics {
         var settings = exercise.settings
         settings.bars = 2; settings.bpm = max(40, settings.bpm - 10); settings.focusVoice = voice; settings.density = "light"
         settings.focusRhythm = supportedRhythms(level: settings.level, meter: settings.meter).contains(focus) ? focus : "mixed"
-        settings.style = focus == "syncopation" && settings.level != .beginner && settings.meter != "7/8" ? "funk" : "varied"
+        settings.style = focus == "syncopation" && settings.level != .beginner && SightSettings.denominator(settings.meter) == 4 ? "funk" : "varied"
         let normalized = settings.normalized
         return (SightExercise.generateFresh(normalized, seed: seed, recentFingerprints: recent), focus, voice)
     }
@@ -611,6 +793,7 @@ struct SightPerformedHit: Equatable {
     var instrument: DrumVoice
     var at: TimeInterval
     var velocity: Int? = nil
+    var sticking: String? = nil
 }
 struct SightAssignment: Codable {
     var version = 1
@@ -652,6 +835,7 @@ enum SightLearningPath {
         SightLearningPathStep(title: "Eighth-note pulse", level: .beginner, meter: "4/4", rhythm: "eighths"),
         SightLearningPathStep(title: "Three-beat measures", level: .intermediate, meter: "3/4", rhythm: "eighths"),
         SightLearningPathStep(title: "Sixteenth-note reading", level: .intermediate, meter: "4/4", rhythm: "sixteenths"),
+        SightLearningPathStep(title: "Compound eighth grouping", level: .intermediate, meter: "6/8", rhythm: "eighths"),
         SightLearningPathStep(title: "Five-quarter grouping", level: .advanced, meter: "5/4", rhythm: "sixteenths"),
         SightLearningPathStep(title: "Seven-eighth grouping", level: .advanced, meter: "7/8", rhythm: "sixteenths")
     ]
@@ -667,6 +851,9 @@ enum SightFluency {
         func rhythm(_ step: Int) -> String {
             let position = step % perBeat
             if position == 0 { return "quarters" }
+            if exercise.subdivision == 48 {
+                switch exercise.grid(forStep: step) ?? 16 { case 8: return "eighths"; case 12: return "triplets"; default: return "sixteenths" }
+            }
             if exercise.subdivision == 12 { return "triplets" }
             if exercise.subdivision == 8 { return "eighths" }
             return position % 2 == 0 ? "eighths" : "sixteenths"
@@ -679,7 +866,13 @@ enum SightFluency {
         }
         let expected = Set(exercise.hits.map(\.step)), extras = Set(rated.filter { $0.rating == .extra }.compactMap(\.step))
         if exercise.totalSteps > 0 {
-            for step in 0..<exercise.totalSteps where !expected.contains(step) { record("rests", !extras.contains(step)) }
+            let positions: [Int]
+            if exercise.subdivision == 48 {
+                positions = exercise.beatSubdivisions.map { grids in
+                    grids.enumerated().flatMap { entry in (0..<(entry.element / 4)).map { entry.offset * 12 + $0 * (48 / entry.element) } }
+                } ?? []
+            } else { positions = Array(0..<exercise.totalSteps) }
+            for step in positions where !expected.contains(step) { record("rests", !extras.contains(step)) }
         }
         return Dictionary(uniqueKeysWithValues: totals.map { ($0.key, Int((Double(correct[$0.key, default: 0]) * 100 / Double($0.value)).rounded())) })
     }
@@ -694,7 +887,7 @@ struct SightGoal: Codable, Equatable {
     var valid: Bool {
         let rhythmAllowed = ["mixed", "quarters", "eighths"].contains(focusRhythm)
             || focusRhythm == "sixteenths" && level != .beginner
-            || focusRhythm == "triplets" && level == .advanced && meter != "7/8"
+            || focusRhythm == "triplets" && level == .advanced && SightSettings.denominator(meter) == 4
         return bpm >= 40 && bpm <= 200 && (50...100).contains(accuracy) && (1...20).contains(targetReads)
             && SightSettings(level: level, meter: meter).meters.contains(meter) && rhythmAllowed
     }
@@ -724,6 +917,24 @@ enum SightHistory {
         guard let data = try? encoder.encode(Array(rows.suffix(100))),
               let value = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         return value
+    }
+    static func decodeCloudTemplates(_ rows: [[String: Any]]) -> [SightCustomTemplate] {
+        guard let data = try? JSONSerialization.data(withJSONObject: rows) else { return [] }
+        return Array(((try? JSONDecoder().decode([SightCustomTemplate].self, from: data)) ?? []).filter(\.valid).suffix(40))
+    }
+    static func encodeCloudTemplates(_ rows: [SightCustomTemplate]) -> [[String: Any]] {
+        guard let data = try? JSONEncoder().encode(Array(rows.filter(\.valid).suffix(40))),
+              let value = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return value
+    }
+    static func decodeCloudGoal(_ value: Any?) -> SightGoal? {
+        guard let value, JSONSerialization.isValidJSONObject(value), let data = try? JSONSerialization.data(withJSONObject: value),
+              let goal = try? JSONDecoder().decode(SightGoal.self, from: data), goal.valid else { return nil }
+        return goal
+    }
+    static func encodeCloudGoal(_ value: SightGoal?) -> [String: Any]? {
+        guard let value, let data = try? JSONEncoder().encode(value), let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return result
     }
     static func read() -> [SightAttempt] { guard let data = UserDefaults.standard.data(forKey: key), let rows = try? JSONDecoder().decode([SightAttempt].self, from: data) else { return [] }; return Array(rows.filter(\.valid).suffix(100)) }
     static func write(_ rows: [SightAttempt]) throws { UserDefaults.standard.set(try JSONEncoder().encode(Array(rows.suffix(100))), forKey: key) }

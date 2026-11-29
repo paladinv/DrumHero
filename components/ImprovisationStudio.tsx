@@ -5,10 +5,10 @@ import { useRouter } from 'next/navigation';
 import { CHALLENGE_LABELS, adaptDrummerSettings, challengeInstruction, improvisationSoundInstrument, suggestImprovisationPractice, virtualDrummerResponse, sessionPhraseCount } from '@/lib/improvisation';
 import { ImprovisationAssignments } from './ImprovisationAssignments';
 import { ImprovisationCloudAssignments, type CloudFeedback } from './ImprovisationCloudAssignments';
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createDrumAudio, type DrumAudio } from '@/lib/audio';
 import { createPracticeBass, type PracticeBass } from '@/lib/practice-accompaniment';
-import { DEFAULT_IMPROVISATION_SETTINGS, IMPROVISATION_KEY, IMPROVISATION_METERS, IMPROVISATION_PROMPTS, IMPROVISATION_STYLES, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_PATH, PROMPT_LABELS, ImprovisationTransport, improvisationAudioEvents, normalizeImprovisationSettings, parseImprovisationHistory, parseImprovisationTakes, parseImprovisationWorkspace, summarizeImprovisation, adaptiveTempoBpm, improvisationPosition, isSwing, phraseDuration, improvisationPhraseSettings, playerPhraseStart, completedPlayerPhrases, promptForPhrase, repeatPhraseSettings, learningStepSettings, demonstrationPhrase, barCountIn, meterParts, stepDuration, type ImprovisationHit, type ImprovisationInput, type ImprovisationPosition, type ImprovisationSettings, type ImprovisationSummary, type ImprovisationPrompt, type ImprovisationTake, type ImprovisationWorkspace } from '@/lib/improvisation';
+import { DEFAULT_IMPROVISATION_SETTINGS, IMPROVISATION_KEY, IMPROVISATION_METERS, IMPROVISATION_PROMPTS, IMPROVISATION_STYLES, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_PATH, PROMPT_LABELS, ImprovisationTransport, improvisationAudioEvents, normalizeImprovisationSettings, parseImprovisationHistory, parseImprovisationTakes, parseImprovisationWorkspace, summarizeImprovisation, adaptiveTempoBpm, improvisationPosition, isSwing, phraseDuration, improvisationPhraseSettings, playerPhraseStart, completedPlayerPhrases, phraseSourceIndex, promptForPhrase, repeatPhraseSettings, learningStepSettings, demonstrationPhrase, barCountIn, meterParts, stepDuration, type ImprovisationHit, type ImprovisationInput, type ImprovisationPosition, type ImprovisationSettings, type ImprovisationSummary, type ImprovisationPrompt, type ImprovisationTake, type ImprovisationWorkspace } from '@/lib/improvisation';
 import { learnerStorageKey } from '@/lib/learner-profiles';
 import { getTrainerDeviceProfile, midiNoteFromMessage, midiVelocityFromMessage, normalizeMidiPadVelocity, parseTrainerState, trainerStorageKey } from '@/lib/trainer';
 import type { Instrument, MidiArticulation } from '@/lib/types';
@@ -17,6 +17,9 @@ import { useLocalization } from './LocalizationProvider';
 import styles from './ImprovisationStudio.module.css';
 import { ImprovisationLearning } from './ImprovisationLearning';
 import { ImprovisationReplay } from './ImprovisationReplay';
+import { ImprovisationTakeCompare } from './ImprovisationTakeCompare';
+import { ImprovisationOverdub } from './ImprovisationOverdub';
+import { ImprovisationPhraseShape } from './ImprovisationPhraseShape';
 import { ImprovisationRecap } from './ImprovisationRecap';
 import { ImprovisationLibrary } from './ImprovisationLibrary';
 import { ImprovisationNotation } from './ImprovisationNotation';
@@ -24,16 +27,26 @@ import { ImprovisationPhrasePreview } from './ImprovisationPhrasePreview';
 import { createImprovisationResponsePack } from '@/lib/improvisation-response-pack';
 import { ImprovisationChallengeBuilder } from './ImprovisationChallengeBuilder';
 import { ImprovisationBackingTrack } from './ImprovisationBackingTrack';
+import { ImprovisationSongForm } from './ImprovisationSongForm';
 import { ImprovisationRemoteDuet, type RemoteDuetHandle, type RemotePlayer } from './ImprovisationRemoteDuet';
 import { ImprovisationKitEditor } from './ImprovisationKitEditor';
 import { ImprovisationVocabulary } from './ImprovisationVocabulary';
-import { ImprovisationMotifNotebook } from './ImprovisationMotifNotebook';
+import { ImprovisationMotifNotebook, type SavedImprovisationMotif } from './ImprovisationMotifNotebook';
 import { createImprovisationSongProject, IMPROVISATION_SONG_TRANSFER_KEY } from '@/lib/improvisation-song-builder';
 
 
 const pads: Array<{ instrument: Instrument; label: string; code: string; key: string }> = [
   { instrument: 'kick', label: 'Kick', code: 'Space', key: 'Space' }, { instrument: 'snare', label: 'Snare', code: 'KeyF', key: 'F' }, { instrument: 'hihat', label: 'Hi-hat', code: 'KeyJ', key: 'J' }, { instrument: 'tom', label: 'Tom', code: 'KeyK', key: 'K' }, { instrument: 'crash', label: 'Crash', code: 'KeyL', key: 'L' }
 ];
+function pressureVelocity(pressure: number, range: TouchPressureRange) {
+  if (!Number.isFinite(pressure) || pressure <= 0 || range.hard <= range.soft) return undefined;
+  const normalized = Math.max(0, Math.min(1, (pressure - range.soft) / (range.hard - range.soft)));
+  return Math.round(30 + normalized * 94);
+}
+const IMPROVISATION_MIDI_SEATS_KEY = 'drum-hero:improvisation-midi-seats:v1';
+const IMPROVISATION_TOUCH_DYNAMICS_KEY = 'drum-hero:improvisation-touch-dynamics:v1';
+type TouchPressureRange = { soft: number; hard: number };
+type TouchPressureCalibration = { phase: 'soft' | 'hard'; soft?: number };
 type CalibrationRun = { targets: number[]; used: Set<number>; offsets: number[]; source: ImprovisationInput; deviceId?: string };
 type MidiDynamicsRun = { deviceId: string; pads: Array<{ note: number; instrument: Instrument }>; index: number; phase: 'soft' | 'hard'; softVelocity?: number; ranges: Record<number, { soft: number; hard: number }> };
 const idlePosition: ImprovisationPosition = { phase: 'idle', elapsedMs: 0, phrase: 0, bar: 1, beat: 1, prompt: 'free', warning: false, activePlayer: null };
@@ -62,6 +75,8 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const [devices, setDevices] = useState<Array<{ id: string; name: string }>>([]);
   const [midiOutputs, setMidiOutputs] = useState<Array<{ id: string; name: string }>>([]), [midiClockOutputId, setMidiClockOutputId] = useState(''), [midiClockEnabled, setMidiClockEnabled] = useState(false), [showTimingOverlay, setShowTimingOverlay] = useState(false);
   const [selectedDevice, setSelectedDevice] = useState(''), [selectedDuetDevice, setSelectedDuetDevice] = useState('');
+  const [ensembleMidiDevices, setEnsembleMidiDevices] = useState<Record<number, string>>({}), [ensembleMidiDevicesLoaded, setEnsembleMidiDevicesLoaded] = useState(false);
+  const [touchDynamicsEnabled, setTouchDynamicsEnabled] = useState(true), [touchPressureRange, setTouchPressureRange] = useState<TouchPressureRange>({ soft: 0.12, hard: 0.88 }), [touchPressureCalibration, setTouchPressureCalibration] = useState<TouchPressureCalibration | null>(null), [touchDynamicsLoaded, setTouchDynamicsLoaded] = useState(false);
   const [history, setHistory] = useState<ImprovisationSummary[]>([]);
   const [teacherFeedback, setTeacherFeedback] = useState<CloudFeedback[]>([]);
   const [result, setResult] = useState<ImprovisationSummary | null>(null);
@@ -82,6 +97,9 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const unscoredUsed = useRef(false);
   const calibrationRun = useRef<CalibrationRun | null>(null), calibrationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const midiDynamicsRun = useRef<MidiDynamicsRun | null>(null);
+  const touchPressureCalibrationRef = useRef<TouchPressureCalibration | null>(null);
+  useEffect(() => { touchPressureCalibrationRef.current = touchPressureCalibration; }, [touchPressureCalibration]);
+  const pressureFallbackAnnounced = useRef(false);
   const audio = useRef<DrumAudio | null>(null), bass = useRef<PracticeBass | null>(null);
   const scheduled = useRef(new Set<string>());
   const midi = useRef<MIDIAccess | null>(null);
@@ -191,7 +209,13 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     try { localStorage.setItem(storageKey, JSON.stringify({ version: 1, sessions: next })); }
     catch { setMessage(t('This history could not be saved. You can keep practicing.')); }
   }, [storageKey, t]);
-  const workspaceKey = learnerStorageKey(IMPROVISATION_WORKSPACE_KEY, profileId), takesKey = learnerStorageKey(IMPROVISATION_TAKES_KEY, profileId);
+  const workspaceKey = learnerStorageKey(IMPROVISATION_WORKSPACE_KEY, profileId), takesKey = learnerStorageKey(IMPROVISATION_TAKES_KEY, profileId), midiSeatsKey = learnerStorageKey(IMPROVISATION_MIDI_SEATS_KEY, profileId), touchDynamicsKey = learnerStorageKey(IMPROVISATION_TOUCH_DYNAMICS_KEY, profileId);
+  const persistTouchDynamics = (enabled: boolean, range = touchPressureRange) => {
+    setTouchDynamicsEnabled(enabled); setTouchPressureRange(range);
+    if (!touchDynamicsLoaded) return;
+    try { localStorage.setItem(touchDynamicsKey, JSON.stringify({ version: 1, enabled, range })); }
+    catch { setMessage(t('Touch dynamics settings could not be saved on this device.')); }
+  };
   const persistWorkspace = (next: ImprovisationWorkspace) => {
     setWorkspace(next);
     try { localStorage.setItem(workspaceKey, JSON.stringify({ version: 1, ...next })); }
@@ -204,11 +228,23 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   };
   useEffect(() => {
     const timer = setTimeout(() => {
-      try { const saved = parseImprovisationHistory(localStorage.getItem(storageKey)); historyRef.current = saved; setHistory(saved); setWorkspace(parseImprovisationWorkspace(localStorage.getItem(workspaceKey))); setTakes(parseImprovisationTakes(localStorage.getItem(takesKey))); }
+      try {
+        const saved = parseImprovisationHistory(localStorage.getItem(storageKey)); historyRef.current = saved; setHistory(saved); setWorkspace(parseImprovisationWorkspace(localStorage.getItem(workspaceKey))); setTakes(parseImprovisationTakes(localStorage.getItem(takesKey)));
+        const seatData: unknown = JSON.parse(localStorage.getItem(midiSeatsKey) ?? '{}');
+        if (seatData && typeof seatData === 'object' && !Array.isArray(seatData)) setEnsembleMidiDevices(Object.fromEntries(Object.entries(seatData).filter(([key, value]) => /^[0-3]$/.test(key) && typeof value === 'string').map(([key, value]) => [Number(key), value as string])));
+        const touchData: unknown = JSON.parse(localStorage.getItem(touchDynamicsKey) ?? 'null');
+        if (touchData && typeof touchData === 'object' && !Array.isArray(touchData)) {
+          const value = touchData as { enabled?: unknown; range?: Partial<TouchPressureRange> };
+          if (typeof value.enabled === 'boolean') setTouchDynamicsEnabled(value.enabled);
+          if (Number.isFinite(value.range?.soft) && Number.isFinite(value.range?.hard) && value.range!.hard! > value.range!.soft!) setTouchPressureRange({ soft: value.range!.soft!, hard: value.range!.hard! });
+        }
+      }
       catch { setMessage(t('Local history is unavailable. You can still practice.')); }
+      setEnsembleMidiDevicesLoaded(true);
+      setTouchDynamicsLoaded(true);
     }, 0);
     return () => clearTimeout(timer);
-  }, [storageKey, workspaceKey, takesKey, t]);
+  }, [storageKey, workspaceKey, takesKey, midiSeatsKey, touchDynamicsKey, t]);
 
   const pause = useCallback((broadcast = true) => {
     const clock = transport.current;
@@ -237,6 +273,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       generation.current++; setChecking(false); setCheckLoading(false);
       if (calibrationRun.current) cancelCalibration(t('Timing calibration paused because the page was hidden.'));
       if (midiDynamicsRun.current) cancelMidiDynamicsCalibration(t('Pad calibration stopped because the page was hidden. No partial calibration was saved.'));
+      if (touchPressureCalibrationRef.current) { touchPressureCalibrationRef.current = null; setTouchPressureCalibration(null); setMessage(t('Touch-pressure calibration stopped because the page was hidden. The previous range is unchanged.')); }
       if (transport.current) pauseCurrent();
       else { closeAudio(); setPosition(current => current.phase === 'loading' ? { ...current, phase: 'stopped' } : current); }
     };
@@ -252,12 +289,16 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     let latency = 0, map = '', profile: ReturnType<typeof getTrainerDeviceProfile> | null = null;
     try {
       const saved = parseTrainerState(localStorage.getItem(trainerStorageKey(profileId)));
-      profile = getTrainerDeviceProfile(saved, source === 'midi' ? `midi:${deviceId}` : source); latency = profile.latencyMs; map = source === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations, profile.midiVelocityRanges]) : '';
+      profile = getTrainerDeviceProfile(saved, source === 'midi' ? `midi:${deviceId}` : source); latency = profile.latencyMs; map = source === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations, profile.midiVelocityRanges]) : source === 'touch' && touchDynamicsEnabled ? JSON.stringify(touchPressureRange) : '';
     } catch { /* Unavailable storage uses an uncorrected timestamp. */ }
     if (source === 'midi') {
       const sharedMode = clock?.settings.mode === 'duet' || clock?.settings.mode === 'ensemble' || (!clock && (settings.mode === 'duet' || settings.mode === 'ensemble'));
       const activePlayer = clock?.position(timestamp - latency).activePlayer;
-      const ownsDevice = checking && sharedMode ? [selectedDevice, selectedDuetDevice].includes(deviceId ?? '') : remotePlayer !== null && sharedMode ? activePlayer === remotePlayer && deviceId === selectedDevice : deviceId === (sharedMode && activePlayer === 2 ? selectedDuetDevice : selectedDevice);
+      const sessionSettings = clock?.settings ?? settings;
+      const calibrationOwnsDevice = calibrationRun.current?.deviceId === deviceId || midiDynamicsRun.current?.deviceId === deviceId;
+      const assignedDevices = midiDevicesForSettings(sessionSettings, remotePlayer, selectedDevice, selectedDuetDevice, ensembleMidiDevices);
+      const seatDevice = sessionSettings.mode === 'ensemble' && remotePlayer === null && activePlayer != null ? ensembleMidiDevices[activePlayer - 1] : undefined;
+      const ownsDevice = calibrationOwnsDevice || (checking && sharedMode ? assignedDevices.includes(deviceId ?? '') : remotePlayer !== null && sharedMode ? activePlayer === remotePlayer && deviceId === selectedDevice : sessionSettings.mode === 'ensemble' && remotePlayer === null ? deviceId === seatDevice : deviceId === (sharedMode && activePlayer === 2 ? selectedDuetDevice : selectedDevice));
       if (!ownsDevice) return;
     }
     const calibrating = calibrationRun.current;
@@ -316,7 +357,31 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     hits.current.push(recorded); setHitCount(hits.current.length); setLiveHits(previous => [...previous, recorded].slice(-384));
     if (remotePlayer !== null && player === remotePlayer) remoteDuet.current?.sendHit({ ...recorded, player: remotePlayer });
     audio.current?.hit(improvisationSoundInstrument(recorded), false, hitVelocity);
-  }, [input, selectedDevice, selectedDuetDevice, profileId, silence, t, checking, settings.mode, settings.bpm, remotePlayer, completeCalibration, completeMidiDynamicsCalibration]);
+  }, [input, selectedDevice, selectedDuetDevice, ensembleMidiDevices, profileId, silence, t, checking, settings, remotePlayer, touchDynamicsEnabled, touchPressureRange, completeCalibration, completeMidiDynamicsCalibration]);
+  const handleTouchStrike = (instrument: Instrument, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    if (touchPressureCalibration) {
+      if (event.pointerType !== 'touch' && event.pointerType !== 'pen') { setMessage(t('Use a pressure-sensitive touchscreen or pen to calibrate; mouse input does not report touch pressure.')); return; }
+      if (!Number.isFinite(event.pressure) || event.pressure <= 0) { setTouchPressureCalibration(null); setMessage(t('This device did not report pressure. Touch hits will use the standard velocity.')); return; }
+      if (touchPressureCalibration.phase === 'soft') {
+        setTouchPressureCalibration({ phase: 'hard', soft: event.pressure });
+        setMessage(t('Now press a drum pad firmly to finish touch-dynamics calibration.'));
+      } else if (touchPressureCalibration.soft === undefined || event.pressure < touchPressureCalibration.soft + 0.05) {
+        setMessage(t('Press noticeably harder than the soft calibration tap, or cancel calibration.'));
+      } else {
+        persistTouchDynamics(touchDynamicsEnabled, { soft: touchPressureCalibration.soft, hard: event.pressure }); setTouchPressureCalibration(null);
+        setMessage(t('Touch dynamics calibrated. Light and firm touches now use different drum velocities.'));
+      }
+      return;
+    }
+    const velocity = touchDynamicsEnabled ? pressureVelocity(event.pressure, touchPressureRange) : undefined;
+    if (touchDynamicsEnabled && velocity === undefined && !pressureFallbackAnnounced.current) {
+      pressureFallbackAnnounced.current = true;
+      setMessage(t('Touch pressure is unavailable on this device; drum pads use their standard velocity.'));
+    }
+    receiveHit(instrument, 'touch', undefined, velocity);
+  };
   const receiveHitRef = useRef(receiveHit);
   useEffect(() => { receiveHitRef.current = receiveHit; }, [receiveHit]);
   useEffect(() => {
@@ -331,7 +396,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   }, [input, receiveHit, checking]);
 
   const warnUnmapped = useRef<(id: string, note: number) => void>(() => {});
-  useEffect(() => { warnUnmapped.current = (id, note) => { if (input === 'midi' && (id === selectedDevice || (settings.mode === 'duet' && id === selectedDuetDevice))) setMessage(t('MIDI note {note} has no saved mapping. Map it in Trainer before practicing.', { note })); }; }, [input, selectedDevice, selectedDuetDevice, settings.mode, t]);
+  useEffect(() => { warnUnmapped.current = (id, note) => { if (input === 'midi' && midiDevicesForSettings(settings, remotePlayer, selectedDevice, selectedDuetDevice, ensembleMidiDevices).includes(id)) setMessage(t('MIDI note {note} has no saved mapping. Map it in Trainer before practicing.', { note })); }; }, [input, selectedDevice, selectedDuetDevice, ensembleMidiDevices, settings, remotePlayer, t]);
 
   const connectMidi = async () => {
     if (!navigator.requestMIDIAccess) { setMessage(t('Web MIDI is unavailable. Choose keyboard, touch, or unscored practice; external MIDI clock is unavailable.')); return; }
@@ -370,13 +435,13 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     } catch { setMessage(t('MIDI connection failed. Reconnect or choose another input.')); }
   };
   const midiDisconnected = useCallback((id: string) => {
-    if (input === 'midi' && (id === selectedDevice || (settings.mode === 'duet' && id === selectedDuetDevice))) {
+    if (input === 'midi' && midiDevicesForSettings(settings, remotePlayer, selectedDevice, selectedDuetDevice, ensembleMidiDevices).includes(id)) {
       if (calibrationRun.current?.deviceId === id) cancelCalibration(t('MIDI disconnected during calibration. No timing setting was changed.'));
       if (midiDynamicsRun.current?.deviceId === id) cancelMidiDynamicsCalibration(t('MIDI disconnected during pad calibration. No partial calibration was saved.'));
       if (!transport.current) { generation.current++; setChecking(false); setCheckLoading(false); closeAudio(); setPosition({ ...idlePosition, phase: 'stopped' }); }
       else pause();
       setMessage(t('Your MIDI input disconnected. Reconnect, or choose another input while paused.')); }
-  }, [input, selectedDevice, selectedDuetDevice, settings.mode, pause, closeAudio, cancelCalibration, cancelMidiDynamicsCalibration, t]);
+  }, [input, selectedDevice, selectedDuetDevice, ensembleMidiDevices, settings, remotePlayer, pause, closeAudio, cancelCalibration, cancelMidiDynamicsCalibration, t]);
   const midiDisconnectedRef = useRef(midiDisconnected);
   useEffect(() => { midiDisconnectedRef.current = midiDisconnected; }, [midiDisconnected]);
 
@@ -393,9 +458,12 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   };
   const start = async (override?: ImprovisationSettings, localStartAtEpoch?: number) => {
     const reject = (notice: string) => { setMessage(notice); if (localStartAtEpoch !== undefined) remoteDuet.current?.sendControl('stop'); };
+    if (touchPressureCalibration) { reject(t('Finish or cancel touch-pressure calibration before starting.')); return; }
     if (calibrationRun.current || calibration?.active) { reject(t('Finish or stop input calibration before starting.')); return; }
     const requested = normalizeImprovisationSettings(override ?? settings);
-    if (input === 'midi' && [selectedDevice, ...(requested.mode === 'duet' && remotePlayer === null ? [selectedDuetDevice] : [])].some(id => !devices.some(device => device.id === id))) { reject(t('Connect and select MIDI inputs for each active player before starting.')); return; }
+    const requestedMidiDevices = input === 'midi' ? midiDevicesForSettings(requested, remotePlayer, selectedDevice, selectedDuetDevice, ensembleMidiDevices) : [];
+    if (requestedMidiDevices.some(id => !devices.some(device => device.id === id))) { reject(t('Connect and select MIDI inputs for each active player before starting.')); return; }
+    if (input === 'midi' && requested.mode === 'ensemble' && remotePlayer === null && new Set(requestedMidiDevices).size !== requestedMidiDevices.length) { reject(t('Assign a different MIDI input to each active workshop player.')); return; }
     if (requested.challenge !== 'none' && requested.mode !== 'trading') { reject(t('Call-and-response challenges use trading mode. Choose trading or open improvisation.')); return; }
     if (requested.challenge !== 'none' && requested.prompt !== 'free') { reject(t('Choose Free exploration for a call-and-response challenge so its targets stay consistent.')); return; }
     if (requested.challenge !== 'none' && requested.exchangePlan.some(exchange => exchange.prompt && exchange.prompt !== 'free')) { reject(t('Use Free exploration for every exchange in a call-and-response challenge.')); return; }
@@ -417,11 +485,11 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     setPosition({ ...idlePosition, phase: 'loading' });
     const config = requested; setSettings(config); if (config.audibleCues && !window.speechSynthesis) setMessage(t('Spoken cues are unavailable in this browser. Follow the visual handoff cues.')); unscoredUsed.current = input === 'unscored';
     try {
-      const profile = getTrainerDeviceProfile(parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))), input === 'midi' ? `midi:${selectedDevice}` : input);
-      inputContexts.current.add(contextFingerprint(input, input === 'midi' ? selectedDevice : '', profile.latencyMs, input === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations]) : ''));
-      if (input === 'midi' && requested.mode === 'duet' && selectedDuetDevice && selectedDuetDevice !== selectedDevice) {
-        const second = getTrainerDeviceProfile(parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))), `midi:${selectedDuetDevice}`);
-        inputContexts.current.add(contextFingerprint(input, selectedDuetDevice, second.latencyMs, JSON.stringify([second.midiMap, second.midiArticulations])));
+      const savedTrainer = parseTrainerState(localStorage.getItem(trainerStorageKey(profileId)));
+      const sessionDevices = input === 'midi' ? requestedMidiDevices : [''];
+      for (const deviceId of sessionDevices) {
+        const profile = getTrainerDeviceProfile(savedTrainer, input === 'midi' ? `midi:${deviceId}` : input);
+        inputContexts.current.add(contextFingerprint(input, input === 'midi' ? deviceId : '', profile.latencyMs, input === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations]) : ''));
       }
     } catch { inputContexts.current.add(contextFingerprint(input, '', 0, '')); }
     try {
@@ -448,7 +516,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     }
   };
   const resume = (localStartAtEpoch?: number, broadcast = true) => {
-    if (input === 'midi' && [selectedDevice, ...(settings.mode === 'duet' && remotePlayer === null ? [selectedDuetDevice] : [])].some(id => !devices.some(device => device.id === id))) { setMessage(t('Reconnect MIDI or choose another input before resuming.')); return; }
+    if (input === 'midi' && midiDevicesForSettings(settings, remotePlayer, selectedDevice, selectedDuetDevice, ensembleMidiDevices).some(id => !devices.some(device => device.id === id))) { setMessage(t('Reconnect MIDI or choose another input before resuming.')); return; }
     if (broadcast && remotePlayer && localStartAtEpoch === undefined) { remoteDuet.current?.sendResume(); localStartAtEpoch = Date.now() + 1500; }
     silence(); audio.current?.setClickLevel(settings.clickLevel); const now = localStartAtEpoch === undefined ? performance.now() + 50 : performance.now() + 50 + Math.max(0, localStartAtEpoch - Date.now()); transport.current?.resume(now); startMidiClock(settings.bpm, now, true); setPosition(transport.current?.position(performance.now()) ?? idlePosition); setMessage('');
   };
@@ -533,6 +601,13 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   }, [running, locale, silence, t, input]);
 
   const change = (update: Partial<ImprovisationSettings>) => setSettings(current => normalizeImprovisationSettings({ ...current, ...update }));
+  const updateEnsembleMidiDevice = (seat: number, deviceId: string) => {
+    const next = { ...ensembleMidiDevices };
+    if (deviceId) next[seat] = deviceId; else delete next[seat];
+    setEnsembleMidiDevices(next);
+    try { localStorage.setItem(midiSeatsKey, JSON.stringify(next)); }
+    catch { setMessage(t('Could not save the local MIDI player assignments.')); }
+  };
   const updateExchangePlan = (index: number, key: 'prompt' | 'groove' | 'bpm' | 'meter' | 'bars', value: ImprovisationPrompt | ImprovisationSettings['groove'] | ImprovisationSettings['meter'] | number | undefined) => {
     const plan = [...settings.exchangePlan];
     while (plan.length <= index) plan.push({});
@@ -546,6 +621,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const activeEnsembleName = activeEnsemble?.name ?? t('Player {number}', { number: position.activePlayer ?? 1 });
   const roleLabel = activeEnsemble?.role === 'listen' ? t('listening') : activeEnsemble?.role === 'open' ? t('open kit') : activeEnsemble?.role ? t(activeEnsemble.role) : '';
   const stage = position.phase === 'partner' ? t('Virtual drummer') : position.phase === 'player' && settings.mode === 'duet' ? t('{name} turn', { name: position.activePlayer === 1 ? settings.playerOneName : settings.playerTwoName }) : position.phase === 'player' && settings.mode === 'ensemble' ? t('{name} · {role}', { name: activeEnsembleName, role: roleLabel }) : position.phase === 'player' ? t('Your turn') : position.phase === 'count-in' ? t('Count-in') : position.phase === 'paused' ? t('Paused') : position.phase === 'complete' ? t('Session complete') : position.phase === 'loading' ? t('Loading drum sounds…') : t('Ready to improvise');
+  const activeSectionName = settings.exchangePlan[phraseSourceIndex(settings, position.phrase)]?.name;
   const lastPhrase = !settings.openEnded && position.phrase + 1 === sessionPhraseCount(settings);
   const nextLabel = position.phase === 'player' && lastPhrase ? t('Session ends in one bar') : settings.mode === 'ensemble' ? t('Next player in one bar: {name}', { name: settings.ensemblePlayers[(position.phrase + 1) % settings.ensemblePlayers.length]?.name ?? t('Player {number}', { number: 1 }) }) : settings.mode === 'guided' ? t('Next prompt in one bar: {prompt}', { prompt: t(PROMPT_LABELS[promptForPhrase(settings, position.phrase + 1)]) }) : settings.mode === 'duet' ? t('Next player in one bar: {name}', { name: position.activePlayer === 1 ? settings.playerTwoName : settings.playerOneName }) : position.phase === 'partner' ? t('Your turn in one bar') : t('Virtual drummer returns in one bar');
   const updateResult = (updated: ImprovisationSummary) => {
@@ -592,9 +668,9 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       setCheckLoading(false); setChecking(true); setMessage(t('Sound check ready. Test each pad or play your selected input. Timing is not scored.'));
     } catch { if (generation.current === token) { closeAudio(); setChecking(false); setCheckLoading(false); setMessage(t('Sound check could not load. Try again.')); } }
   };
-  const calibrateInput = async () => {
+  const calibrateInput = async (deviceOverride?: string) => {
     if (input === 'unscored') return;
-    const deviceId = input === 'midi' ? selectedDevice : undefined;
+    const deviceId = input === 'midi' ? deviceOverride ?? selectedDevice : undefined;
     if (input === 'midi' && !devices.some(device => device.id === deviceId)) { setMessage(t('Connect and select a MIDI input before calibrating.')); return; }
     generation.current++; const token = generation.current; cancelCalibration(); setChecking(false); setCheckLoading(false); setCalibration({ active: true, count: 0 }); setMessage(t('Follow the eight clicks and strike once on each.'));
     try {
@@ -606,13 +682,14 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       calibrationTimer.current = setTimeout(completeCalibration, Math.max(0, epoch - performance.now() + targets.length * beatMs + 120));
     } catch { if (generation.current === token) cancelCalibration(t('Calibration sounds could not load. Try again.')); }
   };
-  const calibrateMidiDynamics = () => {
-    if (input !== 'midi' || !devices.some(device => device.id === selectedDevice)) { setMessage(t('Connect and select a MIDI kit before calibrating pad dynamics.')); return; }
+  const calibrateMidiDynamics = (deviceOverride?: string) => {
+    const deviceId = deviceOverride ?? selectedDevice;
+    if (input !== 'midi' || !devices.some(device => device.id === deviceId)) { setMessage(t('Connect and select a MIDI kit before calibrating pad dynamics.')); return; }
     try {
-      const saved = parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))), profile = getTrainerDeviceProfile(saved, `midi:${selectedDevice}`);
+      const saved = parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))), profile = getTrainerDeviceProfile(saved, `midi:${deviceId}`);
       const mappedPads = Object.entries(profile.midiMap).flatMap(([note, voice]) => voice ? [{ note: Number(note), instrument: voice }] : []).sort((a, b) => a.note - b.note);
       if (!mappedPads.length) { setMessage(t('Map MIDI notes to drum voices in Trainer before calibrating pad dynamics.')); return; }
-      const run: MidiDynamicsRun = { deviceId: selectedDevice, pads: mappedPads, index: 0, phase: 'soft', ranges: {} };
+      const run: MidiDynamicsRun = { deviceId, pads: mappedPads, index: 0, phase: 'soft', ranges: {} };
       midiDynamicsRun.current = run;
       const first = mappedPads[0];
       setMidiDynamicsCalibration({ active: true, index: 0, total: mappedPads.length, phase: 'soft', note: first.note, instrument: first.instrument });
@@ -640,6 +717,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
 
     <ImprovisationLearning step={pathStep} completed={workspace.completedSteps} disabled={active} canAdvance={finishedStep !== null && finishedStep === pathStep} onSelect={selectStep} onDemo={demo} onNext={nextStep} />
     <ImprovisationVocabulary settings={settings} disabled={active || checkLoading || checking} onApply={loadSetup} />
+    <ImprovisationSongForm settings={settings} disabled={active || checkLoading || checking} onApply={loadSetup} />
     <section className="card" aria-label={t('Improvisation setup')}>
       <div className={styles.quickSetups} role="group" aria-label={t('Quick-start setups')}>
         <strong>{t('Start with a setup')}</strong>
@@ -652,7 +730,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
         <label>{t('Mode')}<select value={settings.mode} onChange={event => { const mode = event.target.value as ImprovisationSettings['mode']; change({ mode, ...(mode === 'trading' ? {} : { challenge: 'none', developmentOffset: 0 }) }); }}><option value="trading">{t('Trading fours')}</option><option value="guided">{t('Guided improvisation')}</option><option value="duet">{t('Two-player duet')}</option><option value="ensemble">{t('Ensemble workshop')}</option></select></label>
         <label>{t('Meter')}<select value={settings.meter} onChange={event => change({ meter: event.target.value as ImprovisationSettings['meter'] })}>{IMPROVISATION_METERS.map(meter => <option value={meter} key={meter}>{meter}</option>)}</select></label>
         <label>{t('Tempo')} · {formatNumber(settings.bpm)} BPM<input type="range" min="40" max="200" value={settings.bpm} onChange={event => change({ bpm: Number(event.target.value) })} /><small>{t('Quarter-note tempo; eighth-note meters count each eighth in the display.')}</small></label>
-        <label>{settings.mode === 'trading' ? t('Exchanges') : settings.mode === 'duet' ? t('Duet turns') : t(settings.bars === 4 ? 'Four-bar phrases' : 'Player phrases')}<select disabled={settings.openEnded} value={settings.phrases} onChange={event => change({ phrases: Number(event.target.value) as 1 | 2 | 4 | 8 })}>{[1, 2, 4, 8].map(value => <option key={value}>{value}</option>)}</select></label>
+        <label>{settings.mode === 'trading' ? t('Exchanges') : settings.mode === 'duet' ? t('Duet turns') : t(settings.bars === 4 ? 'Four-bar phrases' : 'Player phrases')}<select disabled={settings.openEnded} value={settings.phrases} onChange={event => change({ phrases: Number(event.target.value) as ImprovisationSettings['phrases'] })}>{Array.from({ length: 8 }, (_, index) => index + 1).map(value => <option key={value}>{value}</option>)}</select></label>
         <details className={styles.advanced}><summary>{t('Plan each exchange')}</summary><p>{t('Set a prompt, meter, phrase length, groove, or tempo for each section. A loop repeats the selected section with its complete settings.')}</p>{settings.openEnded ? <p>{t('Close the open-ended session option to plan a fixed set of sections.')}</p> : <div className={styles.settings}>{Array.from({ length: settings.phrases }, (_, index) => {
           const plan = settings.exchangePlan[index] ?? {};
           const label = settings.mode === 'trading' ? t('Exchange {exchange}', { exchange: index + 1 }) : settings.mode === 'duet' ? t('Duet turn {exchange}', { exchange: index + 1 }) : settings.mode === 'ensemble' ? t('Workshop phrase {exchange}', { exchange: index + 1 }) : t('Phrase {exchange}', { exchange: index + 1 });
@@ -697,7 +775,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
         <label className={styles.check}><input type="checkbox" checked={settings.bass} onChange={event => change({ bass: event.target.checked })} />{t('Synthesized accompaniment')}</label>
         <label>{t('Practice intention')}<input maxLength={200} placeholder={t('e.g. Develop one idea and leave space')} value={settings.intention} onChange={e => change({ intention: e.target.value })} /></label>
         <details className={styles.advanced}><summary>{t('Challenges and accompaniment')}</summary><div className={styles.settings}>
-          <label>{t('Call-and-response challenge')}<select value={settings.challenge} onChange={e => change({ challenge: e.target.value as ImprovisationSettings['challenge'], mode: 'trading', developmentOffset: 0, prompt: 'free', cyclePrompts: false, exchangePlan: [], entry: 'none', adaptiveDrummer: e.target.value === 'none' ? settings.adaptiveDrummer : false, ...(e.target.value === 'development' ? { phrases: 4, openEnded: false } : {}) })}>{Object.entries(CHALLENGE_LABELS).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+          <label>{t('Call-and-response challenge')}<select value={settings.challenge} onChange={e => change({ challenge: e.target.value as ImprovisationSettings['challenge'], motifTask: undefined, mode: 'trading', developmentOffset: 0, prompt: 'free', cyclePrompts: false, exchangePlan: [], entry: 'none', adaptiveDrummer: e.target.value === 'none' ? settings.adaptiveDrummer : false, ...(e.target.value === 'development' ? { phrases: 4, openEnded: false } : {}) })}>{Object.entries(CHALLENGE_LABELS).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
           {settings.challenge === 'custom' && <ImprovisationChallengeBuilder settings={settings} onChange={next => setSettings(normalizeImprovisationSettings(next))} />}
           <label>{t('Answer drum')}<select value={settings.answerVoice} onChange={e => change({ answerVoice: e.target.value as Instrument })}>{pads.map(pad => <option key={pad.instrument} value={pad.instrument}>{t(pad.label)}</option>)}</select></label>
           <label>{t('Metronome support')}<select value={settings.clickTraining} onChange={e => change({ clickTraining: e.target.value as ImprovisationSettings['clickTraining'] })}><option value="steady">{t('Every bar')}</option><option value="alternate">{t('One bar on, one bar off')}</option><option value="fade">{t('Full bar, quiet bar, two silent bars')}</option></select></label>
@@ -712,7 +790,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       </fieldset>
       <ImprovisationPhrasePreview settings={settings} disabled={active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} />
       <div className={styles.settings}>
-        <label>{t('Input')}<select disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')} value={input} onChange={event => {
+        <label>{t('Input')}<select disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || Boolean(touchPressureCalibration) || (active && position.phase !== 'paused')} value={input} onChange={event => {
           const next = event.target.value as ImprovisationInput;
           if (checking || checkLoading || calibration?.active || midiDynamicsCalibration?.active) { generation.current++; setChecking(false); setCheckLoading(false); cancelCalibration(); cancelMidiDynamicsCalibration(); closeAudio(); }
           setCheckHit(null);
@@ -720,7 +798,19 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
           if (next === 'unscored') { unscoredUsed.current = true; hits.current = []; setLiveHits([]); setHitCount(0); setMessage(t('This session will be saved as unscored practice.')); }
           setInput(next);
         }}><option value="keyboard">{t('Keyboard')}</option><option value="touch">{t('Touch pads')}</option><option value="midi">{t('MIDI kit')}</option><option value="unscored">{t('Acoustic / unscored')}</option></select></label>
-        {input === 'midi' && <><button className="button-secondary" type="button" onClick={() => void connectMidi()} disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')}>{t('Connect MIDI')}</button><label>{settings.mode === 'duet' && remotePlayer === null ? t('Player 1 MIDI input') : t('MIDI input')}<select value={selectedDevice} disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')} onChange={event => setSelectedDevice(event.target.value)}><option value="">{t('Choose a MIDI input')}</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label>{settings.mode === 'duet' && remotePlayer === null && <label>{t('Player 2 MIDI input')}<select value={selectedDuetDevice} disabled={Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')} onChange={event => setSelectedDuetDevice(event.target.value)}><option value="">{t('Choose a MIDI input')}</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label>}
+        {input === 'touch' && <fieldset className={styles.settings}><legend>{t('Touch-pad dynamics')}</legend>
+          <label className={styles.check}><input type="checkbox" checked={touchDynamicsEnabled} disabled={!touchDynamicsLoaded || active || Boolean(touchPressureCalibration)} onChange={event => persistTouchDynamics(event.target.checked)} />{t('Use touch pressure for note accents')}</label>
+          <p>{t('When the screen reports pressure, softer and firmer taps produce different velocities. Devices without pressure data keep the standard touch-pad velocity.')}</p>
+          {touchPressureCalibration ? <div className={styles.transport}><p role="status" aria-live="polite">{t(touchPressureCalibration.phase === 'soft' ? 'Tap any drum pad softly to set the low end.' : 'Now tap a drum pad firmly to set the high end.')}</p><button type="button" className="button-secondary" onClick={() => { setTouchPressureCalibration(null); setMessage(t('Touch calibration cancelled. The previous range is unchanged.')); }}>{t('Cancel touch calibration')}</button></div> : <button type="button" className="button-secondary" disabled={active || !touchDynamicsEnabled} onClick={() => { setTouchPressureCalibration({ phase: 'soft' }); setMessage(t('Tap any drum pad softly to begin touch-dynamics calibration.')); }}>{t('Calibrate touch pressure')}</button>}
+        </fieldset>}
+        {input === 'midi' && <><button className="button-secondary" type="button" onClick={() => void connectMidi()} disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')}>{t('Connect MIDI')}</button>{!(settings.mode === 'ensemble' && remotePlayer === null) && <label>{settings.mode === 'duet' && remotePlayer === null ? t('Player 1 MIDI input') : t('MIDI input')}<select value={selectedDevice} disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')} onChange={event => setSelectedDevice(event.target.value)}><option value="">{t('Choose a MIDI input')}</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label>}{settings.mode === 'duet' && remotePlayer === null && <><label>{t('Player 2 MIDI input')}<select value={selectedDuetDevice} disabled={Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')} onChange={event => setSelectedDuetDevice(event.target.value)}><option value="">{t('Choose a MIDI input')}</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label><div className={styles.transport}><button className="button-secondary" type="button" disabled={!selectedDuetDevice || !devices.some(device => device.id === selectedDuetDevice) || active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={() => void calibrateInput(selectedDuetDevice)}>{t('Calibrate Player 2 timing')}</button><button className="button-secondary" type="button" disabled={!selectedDuetDevice || !devices.some(device => device.id === selectedDuetDevice) || active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={() => calibrateMidiDynamics(selectedDuetDevice)}>{t('Calibrate Player 2 pad dynamics')}</button></div></>}
+          {settings.mode === 'ensemble' && remotePlayer === null && <fieldset className={styles.ensembleRoster}><legend>{t('Workshop MIDI seats')}</legend><p>{t('Assign one connected controller to each active player. Timing corrections are saved separately for each MIDI device.')}</p>{settings.ensemblePlayers.map((player, index) => {
+            if (player.role === 'listen') return <p key={index}>{player.name} · {t('Listen only')}</p>;
+            const selected = ensembleMidiDevices[index] ?? '';
+            const usedElsewhere = new Set(Object.entries(ensembleMidiDevices).filter(([seat, id]) => Number(seat) !== index && settings.ensemblePlayers[Number(seat)]?.role !== 'listen').map(([, id]) => id));
+            const options = devices.filter(device => device.id === selected || !usedElsewhere.has(device.id));
+            return <div className={styles.rosterRow} key={index}><label>{t('{name} MIDI input', { name: player.name })}<select value={selected} disabled={!ensembleMidiDevicesLoaded || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (active && position.phase !== 'paused')} onChange={event => updateEnsembleMidiDevice(index, event.target.value)}><option value="">{t('Choose a MIDI input')}</option>{options.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label><div className={styles.transport}><button className="button-secondary" type="button" disabled={!selected || !devices.some(device => device.id === selected) || active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={() => void calibrateInput(selected)}>{t('Calibrate {name} timing', { name: player.name })}</button><button className="button-secondary" type="button" disabled={!selected || !devices.some(device => device.id === selected) || active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={() => calibrateMidiDynamics(selected)}>{t('Calibrate pad dynamics')}</button></div></div>;
+          })}</fieldset>}
         </>}
       </div>
       <fieldset className={styles.settings}>
@@ -733,17 +823,17 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       <p className={styles.note}>{t('{meter} · one-bar count-in. Choose your entry and develop your own musical idea. Shuffle, blues, and jazz use triplet timing targets.', { meter: settings.meter })}</p>
       {input === 'unscored' ? <p>{t('Play your acoustic kit along with the session. No microphone is used and no automated feedback is saved.')}</p> : <p>{t('Saved Trainer note maps and input timing corrections apply.')} <Link href="/trainer?setup=1">{t('Calibrate input in Trainer')}</Link></p>}
       {(settings.mode === 'duet' || settings.mode === 'ensemble') && <ImprovisationRemoteDuet ref={remoteDuet} settings={settings} disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onRoleChange={player => { setRemotePlayer(player); if (player === null) { const wasPrepared = remotePrepared.current; remotePrepared.current = false; if (wasPrepared) closeAudio(); } }} onPrepare={prepareRemoteAudio} onStart={(next, at) => void start(next, at)} onPeerHit={receivePeerHit} onControl={(control, at) => { if (control === 'pause') pause(false); else if (control === 'stop') stop(false); else resume(at, false); }} />}
-      <ImprovisationBackingTrack phase={position.phase} elapsedMs={position.elapsedMs} sessionBpm={improvisationPhraseSettings(settings, position.phrase).bpm} disabled={active || checkLoading || checking} />
+      <ImprovisationBackingTrack phase={position.phase} elapsedMs={position.elapsedMs} sessionBpm={improvisationPhraseSettings(settings, position.phrase).bpm} sessionMeter={improvisationPhraseSettings(settings, position.phrase).meter} profileId={profileId} disabled={active || checkLoading || checking} />
       <details className={styles.preflight}><summary>{t('Pre-session sound and input check')}</summary>
       <p>{t('Use headphones or speakers at a comfortable level. Test every drum and calibrate input timing. MIDI kits can also save a soft-to-hard velocity range for each mapped pad.')}</p>
-        <div className={styles.transport}><button className="button-secondary" disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (input === 'midi' && [selectedDevice, ...(settings.mode === 'duet' ? [selectedDuetDevice] : [])].some(id => !devices.some(device => device.id === id)))} onClick={() => void soundCheck()}>{t('Start sound check')}</button><button className="button-secondary" type="button" disabled={active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || input === 'unscored'} onClick={() => void calibrateInput()}>{t(calibration?.active ? 'Calibrating… {count}/8' : 'Calibrate input timing', { count: calibration?.count ?? 0 })}</button>{calibration?.active && <button className="button-secondary" type="button" onClick={() => cancelCalibration(t('Calibration stopped. No setting was changed.'))}>{t('Stop calibration')}</button>}{input === 'midi' && <button className="button-secondary" type="button" disabled={active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={calibrateMidiDynamics}>{t('Calibrate MIDI pad dynamics')}</button>}{midiDynamicsCalibration?.active && <button className="button-secondary" type="button" onClick={() => cancelMidiDynamicsCalibration(t('Pad calibration stopped. No partial calibration was saved.'))}>{t('Stop pad calibration')}</button>}{checking && <button className="button-secondary" onClick={() => { generation.current++; setChecking(false); setCheckLoading(false); closeAudio(); setMessage(t('Sound check ended.')); }}>{t('End sound check')}</button>}</div>
+        <div className={styles.transport}><button className="button-secondary" disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || (input === 'midi' && midiDevicesForSettings(settings, remotePlayer, selectedDevice, selectedDuetDevice, ensembleMidiDevices).some(id => !devices.some(device => device.id === id)))} onClick={() => void soundCheck()}>{t('Start sound check')}</button>{!(input === 'midi' && settings.mode === 'ensemble' && remotePlayer === null) && <button className="button-secondary" type="button" disabled={active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || input === 'unscored'} onClick={() => void calibrateInput()}>{t(calibration?.active ? 'Calibrating… {count}/8' : 'Calibrate input timing', { count: calibration?.count ?? 0 })}</button>}{calibration?.active && <button className="button-secondary" type="button" onClick={() => cancelCalibration(t('Calibration stopped. No setting was changed.'))}>{t('Stop calibration')}</button>}{input === 'midi' && !(settings.mode === 'ensemble' && remotePlayer === null) && <button className="button-secondary" type="button" disabled={active || checking || checkLoading || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={() => calibrateMidiDynamics()}>{t('Calibrate MIDI pad dynamics')}</button>}{midiDynamicsCalibration?.active && <button className="button-secondary" type="button" onClick={() => cancelMidiDynamicsCalibration(t('Pad calibration stopped. No partial calibration was saved.'))}>{t('Stop pad calibration')}</button>}{checking && <button className="button-secondary" onClick={() => { generation.current++; setChecking(false); setCheckLoading(false); closeAudio(); setMessage(t('Sound check ended.')); }}>{t('End sound check')}</button>}</div>
         {calibration?.active && <p role="status" aria-live="polite">{t('Strike once with each click: {count} of 8 captured.', { count: calibration.count })}</p>}{calibration?.result && <p role="status">{calibration.result}</p>}
         {midiDynamicsCalibration?.active && <p role="status" aria-live="polite">{t('Pad {current} of {total} · MIDI note {note} mapped to {voice}. Strike it {phase}.', { current: midiDynamicsCalibration.index + 1, total: midiDynamicsCalibration.total, note: midiDynamicsCalibration.note, voice: t(midiDynamicsCalibration.instrument), phase: t(midiDynamicsCalibration.phase) })}</p>}{midiDynamicsCalibration?.result && <p role="status">{midiDynamicsCalibration.result}</p>}
         {checkHit && <p role="status">{t('Received {voice}{articulation} · velocity {velocity} · saved correction {latency} ms', { voice: t(pads.find(p => p.instrument === checkHit.instrument)?.label ?? checkHit.instrument), articulation: checkHit.articulation ? ` · ${t(checkHit.articulation)}` : '', velocity: checkHit.velocity ?? '—', latency: checkHit.latency })}</p>}
         {checking && <div className={styles.pads}>{pads.map(pad => <button key={pad.instrument} onClick={() => { setCheckHit({ instrument: pad.instrument, latency: 0 }); audio.current?.hit(pad.instrument); }}>{t('Test {voice} sound', { voice: t(pad.label) })}</button>)}</div>}
       </details>
       <div className={styles.transport}>
-        {!active && <button className="button" type="button" disabled={remotePlayer !== null || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onClick={() => void start()}>{t(position.phase === 'complete' ? 'Repeat session' : 'Start session')}</button>}
+        {!active && <button className="button" type="button" disabled={remotePlayer !== null || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || Boolean(touchPressureCalibration)} onClick={() => void start()}>{t(position.phase === 'complete' ? 'Repeat session' : 'Start session')}</button>}
         {running && <button className="button-secondary" type="button" onClick={() => pause()}>{t('Pause')}</button>}
         {position.phase === 'paused' && <button className="button" type="button" onClick={() => resume()}>{t('Resume with count-in')}</button>}
         {active && settings.openEnded && <button className="button" type="button" onClick={finish}>{t('Finish session')}</button>}
@@ -752,10 +842,11 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       <p role="status">{message}</p>
     </section>
     <section className={styles.stage} aria-label={t('Live improvisation')}>
-      <div className={styles.liveTransport}>{!active && <button className="button-secondary" disabled={remotePlayer !== null} onClick={() => void start()}>{t('Start practice')}</button>}{running && <button className="button-secondary" onClick={() => pause()}>{t('Pause practice')}</button>}{position.phase === 'paused' && <button className="button-secondary" onClick={() => resume()}>{t('Resume practice')}</button>}{active && settings.openEnded && <button className="button-secondary" onClick={() => finish()}>{t('Finish practice')}</button>}{active && <button className="button-secondary" onClick={() => stop()}>{t('Stop practice')}</button>}</div>
+      <div className={styles.liveTransport}>{!active && <button className="button-secondary" disabled={remotePlayer !== null || Boolean(touchPressureCalibration)} onClick={() => void start()}>{t('Start practice')}</button>}{running && <button className="button-secondary" onClick={() => pause()}>{t('Pause practice')}</button>}{position.phase === 'paused' && <button className="button-secondary" onClick={() => resume()}>{t('Resume practice')}</button>}{active && settings.openEnded && <button className="button-secondary" onClick={() => finish()}>{t('Finish practice')}</button>}{active && <button className="button-secondary" onClick={() => stop()}>{t('Stop practice')}</button>}</div>
       {focused && <p role="status">{message}</p>}
       <h2 aria-live="polite" aria-atomic="true">{stage}</h2>
       <p aria-live={position.phase === 'count-in' ? 'polite' : 'off'} aria-atomic="true">{position.phase === 'count-in' ? t('Count-in beat {beat} of {total}', { beat: formatNumber(position.beat), total: formatNumber(barCountIn(improvisationPhraseSettings(settings, position.phrase))) }) : settings.openEnded ? t('Phrase {phrase}', { phrase: formatNumber(position.phrase + 1) }) : t('Phrase {phrase} of {total}', { phrase: formatNumber(position.phrase + 1), total: formatNumber(sessionPhraseCount(settings)) })}</p>
+      {activeSectionName && <p aria-live="polite">{t('Song section: {name}', { name: activeSectionName })}</p>}
       <p aria-live="polite" aria-atomic="true"><strong>{t(PROMPT_LABELS[active || position.phase === 'complete' ? position.prompt : settings.prompt])}</strong></p>
       {settings.intention && <p><strong>{t('Intention')}: {settings.intention}</strong></p>}
       {settings.challenge !== 'none' && <p aria-live="polite"><strong>{t(challengeInstruction(settings, position.phrase))}</strong> {t('Answer drum')}: {t(pads.find(p => p.instrument === settings.answerVoice)?.label ?? 'Tom')}</p>}
@@ -768,7 +859,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       {showTimingOverlay && <p className={styles.reviewLegend}>{t('Colored notes and signed offsets show distance from the nearest timing position. The overlay is descriptive and does not score creative choices.')}</p>}
       <ImprovisationNotation settings={settings} drummerSettings={adaptation.settings} position={position} hits={liveHits} completedTake={reviewTake} showTimingOverlay={showTimingOverlay} teacherAnnotations={teacherFeedback.filter(comment => reviewTake && comment.session_played_at === reviewTake.createdAt && (comment.phrase_index === null || comment.phrase_index === position.phrase + 1)).map(comment => ({ bar_index: comment.bar_index, beat_index: comment.beat_index, subdivision_index: comment.subdivision_index, voice: comment.voice, body: comment.body }))} />
       {settings.adaptiveDrummer && settings.mode === 'trading' && <p>{position.phase === 'partner' && position.phrase >= 2 ? t(adaptationLabel) : t('The virtual drummer uses your last two scored turns to shape a later phrase.')}</p>}
-      <div className={styles.pads} role="group" aria-label={t('Drum pads')}>{pads.map(pad => <button data-improvisation-pad type="button" key={pad.instrument} disabled={(!checking && !calibration?.active && (position.phase !== 'player' || remotePlayer !== null && position.activePlayer !== remotePlayer || settings.mode === 'ensemble' && (activeEnsemble?.role === 'listen' || activeEnsemble?.role !== undefined && activeEnsemble.role !== 'open' && activeEnsemble.role !== pad.instrument))) || (input !== 'keyboard' && input !== 'touch')} onPointerDown={event => { if (input !== 'touch' || event.button !== 0) return; event.preventDefault(); receiveHit(pad.instrument, 'touch'); }} onClick={event => { if (input === 'keyboard' || event.detail === 0) receiveHit(pad.instrument, input === 'touch' ? 'touch' : 'keyboard'); }}><span>{t(pad.label)}</span><kbd>{pad.key}</kbd></button>)}</div>
+      <div className={styles.pads} role="group" aria-label={t('Drum pads')}>{pads.map(pad => <button data-improvisation-pad type="button" key={pad.instrument} disabled={(!checking && !calibration?.active && !touchPressureCalibration && (position.phase !== 'player' || remotePlayer !== null && position.activePlayer !== remotePlayer || settings.mode === 'ensemble' && (activeEnsemble?.role === 'listen' || activeEnsemble?.role !== undefined && activeEnsemble.role !== 'open' && activeEnsemble.role !== pad.instrument))) || (input !== 'keyboard' && input !== 'touch')} onPointerDown={event => { if (input === 'touch') handleTouchStrike(pad.instrument, event); }} onClick={event => { if (input === 'keyboard' || event.detail === 0) receiveHit(pad.instrument, input === 'touch' ? 'touch' : 'keyboard'); }}><span>{t(pad.label)}</span><kbd>{pad.key}</kbd></button>)}</div>
     </section>
     {result && <ImprovisationRecap result={result} headingRef={resultHeading} disabled={active} canExportPack={Boolean(reviewTake?.hits.length && result.input !== 'unscored')} onExportPack={exportResponsePack} onUpdate={updateResult} onRepeat={(phrase, slower) => { setPathStep(null); void start(repeatPhraseSettings(result.settings, phrase, slower)); }} />}
     {reviewTake && <ImprovisationReplay key={reviewTake.id} take={reviewTake} disabled={active || checkLoading || checking} saved={takes.some(take => take.id === reviewTake.id)} teacherAnnotations={teacherFeedback.filter(comment => comment.session_played_at === reviewTake.createdAt).map(comment => ({ phrase_index: comment.phrase_index, bar_index: comment.bar_index, beat_index: comment.beat_index, subdivision_index: comment.subdivision_index, voice: comment.voice, body: comment.body }))} onSendToSongBuilder={take => {
@@ -778,10 +869,13 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       if (takes.length >= 12 || takes.reduce((total, take) => total + take.hits.length, 0) + reviewTake.hits.length > 50000) { setMessage(t('Delete a saved take before saving more drum events.')); return; }
       persistTakes([...takes, { id: reviewTake.id, name, createdAt: reviewTake.createdAt, settings: reviewTake.settings, phrases: reviewTake.phrases, hits: reviewTake.hits, ...(reviewTake.drummerSettings ? { drummerSettings: reviewTake.drummerSettings } : {}) }]);
     }} />}
+    {reviewTake && !reviewTake.demo && <ImprovisationPhraseShape key={reviewTake.id} take={reviewTake} phrase={Math.min(position.phrase, reviewTake.phrases - 1)} />}
+    <ImprovisationTakeCompare takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} />
+    <ImprovisationOverdub profileId={profileId} takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} onPreparePass={loadSetup} />
     <ImprovisationAssignments workspace={workspace} settings={settings} history={history} disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} activeAssignment={assignment} onSave={persistWorkspace} onLoad={(next, selected) => { loadSetup(next); setAssignment(selected); setMessage(t('Playlist step loaded. Start when ready; changing its setup removes completion credit.')); }} />
     <ImprovisationCloudAssignments workspace={workspace} history={history} disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onSave={persistWorkspace} onFeedbackLoaded={setTeacherFeedback} />
     <ImprovisationLibrary history={history} takes={takes} workspace={workspace} settings={settings} disabled={active || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onWorkspace={persistWorkspace} onLoad={loadSetup} onReview={take => { setReviewTake(take); requestAnimationFrame(() => document.querySelector<HTMLElement>('#improvisation-replay h2')?.focus()); }} onDeleteTake={id => { persistTakes(takes.filter(take => take.id !== id)); if (reviewTake?.id === id) setReviewTake(null); }} onUpdate={updateResult} onDeleteSession={id => { persist(historyRef.current.filter(entry => entry.id !== id)); if (result?.id === id) setResult(null); if (reviewTake?.id === id && !takes.some(take => take.id === id)) setReviewTake(null); }} />
-    <ImprovisationMotifNotebook profileId={profileId} takes={takes} currentTake={reviewTake} />
+    <ImprovisationMotifNotebook profileId={profileId} takes={takes} currentTake={reviewTake} onPracticeMotif={(motif: SavedImprovisationMotif) => loadSetup({ ...settings, mode: 'trading', meter: motif.meter, bars: motif.bars, phrases: 4, openEnded: false, prompt: 'free', cyclePrompts: false, challenge: 'development', developmentOffset: 0, motifTask: { name: motif.name, meter: motif.meter, bars: motif.bars, hits: motif.hits }, exchangePlan: [], sectionLoop: null, entry: 'none', adaptiveDrummer: false })} />
   </div>;
 }
 
@@ -789,4 +883,10 @@ function contextFingerprint(input: ImprovisationInput, device: string, latency: 
   const text = JSON.stringify([input, device, latency, mapping]); let hash = 2166136261;
   for (const char of text) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   return `${input}:${hash >>> 0}`;
+}
+
+function midiDevicesForSettings(settings: ImprovisationSettings, remotePlayer: RemotePlayer | null, selectedDevice: string, selectedDuetDevice: string, ensembleDevices: Record<number, string>) {
+  if (settings.mode === 'ensemble' && remotePlayer === null) return settings.ensemblePlayers.flatMap((player, index) => player.role === 'listen' ? [] : [ensembleDevices[index] ?? '']);
+  if (settings.mode === 'duet' && remotePlayer === null) return [selectedDevice, selectedDuetDevice];
+  return [selectedDevice];
 }

@@ -1,5 +1,5 @@
 import type { DrumSong } from './song-library';
-import { songVoiceLabel, type ArrangementBar, type ArrangedHit } from './song-builder';
+import { meterGroupQuarterBeats, meterQuarterScale, songVoiceLabel, type ArrangementBar, type ArrangedHit } from './song-builder';
 import { SONG_INSTRUMENTS, type SongInstrument } from './types';
 export type NotationView='tab'|'staff';
 export type NotationOptions={paperSize?:'letter'|'a4';orientation?:'portrait'|'landscape';barsPerPage:4|6|8;cymbalNoteheads:'cross'|'diamond';showSticking:boolean;showArticulationMarks?:boolean;staffPositions?:Partial<Record<SongInstrument,number>>;beamGrouping:'auto'|'2'|'3'|'4'|'off';barsPerLine?:1|2|3|4;sectionLineBreaks?:boolean;pageBreakBeforeSections?:string[];largePrint?:boolean;highContrast?:boolean};
@@ -46,11 +46,8 @@ export function notationStaffStepAtPoint(bars:ArrangementBar[],page:number,optio
   return cell?{barIndex:cell.barIndex,step:cell.step}:undefined;
 }
 
-export function meterBeamGroups(meter:string):number[]{
-  const signature=meter.match(/(\d+)\s*\/\s*(\d+)/),numerator=Number(signature?.[1]??4),denominator=Number(signature?.[2]??4);
-  const explicit=meter.match(/\(([^)]+)\)/)?.[1].match(/\d+/g)?.map(Number);
-  const groups=explicit?.reduce((a,b)=>a+b,0)===numerator?explicit:denominator===8&&numerator>=6&&numerator%3===0?Array(numerator/3).fill(3) as number[]:denominator===8&&numerator===7?[2,2,3]:denominator===8&&numerator===5?[3,2]:Array(numerator).fill(1) as number[];
-  return groups.map(value=>value*4/denominator);
+export function meterBeamGroups(meter:string,durationHint=4):number[]{
+  return meterGroupQuarterBeats(meter).map(group=>group/meterQuarterScale(meter,durationHint));
 }
 export function notationQuarterScale(bar:ArrangementBar){
   const signature=bar.meter.match(/(\d+)\s*\/\s*(\d+)/),numerator=Number(signature?.[1]??4),denominator=Number(signature?.[2]??4);
@@ -58,7 +55,7 @@ export function notationQuarterScale(bar:ArrangementBar){
 }
 function beamGroup(bar:ArrangementBar,step:number,options:NotationOptions){
   if(options.beamGrouping!=='auto'&&options.beamGrouping!=='off')return Math.floor(step/Number(options.beamGrouping));
-  const beat=step*4/bar.subdivision,groups=meterBeamGroups(bar.meter).map(group=>group/notationQuarterScale(bar));let end=0;for(let i=0;i<groups.length;i++){end+=groups[i];if(beat<end-0.00001)return i;}return groups.length;
+  const beat=step*4/bar.subdivision,groups=meterBeamGroups(bar.meter,bar.measureBeats);let end=0;for(let i=0;i<groups.length;i++){end+=groups[i];if(beat<end-0.00001)return i;}return groups.length;
 }
 export type RhythmEvent={step:number;duration:number;hits:ArrangedHit[];group:number;measureRest?:boolean};
 export function percussionRhythm(bar:ArrangementBar,lane:'hands'|'feet',options:NotationOptions=DEFAULT_NOTATION_OPTIONS):RhythmEvent[]{
@@ -75,7 +72,7 @@ export function percussionRhythm(bar:ArrangementBar,lane:'hands'|'feet',options:
   for(let index=0;index<points.length-1;){
     const step=points[index],hits=byStep.get(step)??[],group=beamGroup(bar,step,options);let end=index+1;
     if(!hits.length){let possibleEnd=end;while(possibleEnd<points.length-1&&!byStep.has(points[possibleEnd])&&beamGroup(bar,points[possibleEnd],options)===group)possibleEnd++;
-      const candidates=bar.subdivision===12?[3,1]:bar.subdivision===20?[5,1]:[16,8,4,2,1];
+      const candidates=bar.subdivision===48?[48,24,16,12,8,6,4,3,2,1]:bar.subdivision===12?[3,1]:bar.subdivision===20?[5,1]:bar.subdivision===24?[6,3,1]:bar.subdivision===28?[7,1]:[16,8,4,2,1];
       for(const length of candidates){const at=points.findIndex((value,candidate)=>candidate>index&&candidate<=possibleEnd&&Math.abs(value-step-length)<0.00001);if(at>=0&&Math.abs(step%length)<0.00001){end=at;break;}}
     }
     events.push({step,duration:precise(points[end]-step),hits,group});index=end;
@@ -122,7 +119,7 @@ function drawStaff(c:CanvasRenderingContext2D,bar:ArrangementBar,x:number,y:numb
   for(const lane of ['hands','feet'] as const){
     const events=percussionRhythm(bar,lane,options),down=lane==='feet',stemY=center+(down?61:-65)*scale;
     const noteEvents=events.filter(event=>event.hits.length>0);
-    const flagsFor=(event:RhythmEvent)=>Math.max(0,Math.round(Math.log2(bar.subdivision/notationQuarterScale(bar)/event.duration*(bar.subdivision===12&&notationQuarterScale(bar)===1?2/3:bar.subdivision===20?4/5:1)/4)));
+    const flagsFor=(event:RhythmEvent)=>{const sourceSubdivision=event.hits.find(hit=>hit.sourceSubdivision)?.sourceSubdivision;const triplet=bar.subdivision===48&&sourceSubdivision===12||bar.subdivision===12&&notationQuarterScale(bar)===1;return [20,24,28].includes(bar.subdivision)&&event.duration===1?2:Math.max(0,Math.round(Math.log2(bar.subdivision/notationQuarterScale(bar)/event.duration*(triplet?2/3:1)/4)));};
     const beamed=new Map<RhythmEvent,number>();
     if(options.beamGrouping!=='off'){for(let i=1;i<noteEvents.length;i++){const previous=noteEvents[i-1],next=noteEvents[i],flags=Math.min(flagsFor(previous),flagsFor(next));if(!flags||previous.group!==next.group||Math.abs(next.step-previous.step-previous.duration)>0.00001)continue;beamed.set(previous,Math.max(beamed.get(previous)??0,flags));beamed.set(next,Math.max(beamed.get(next)??0,flags));for(let beam=0;beam<flags;beam++)line(c,xAt(previous.step)+(down?-4:4)*scale,stemY+(down?-1:1)*beam*5*scale,xAt(next.step)+(down?-4:4)*scale,stemY+(down?-1:1)*beam*5*scale,3*scale);}}
     for(const event of events){const hitX=event.measureRest?x+width/2:xAt(event.step);
@@ -134,7 +131,7 @@ function drawStaff(c:CanvasRenderingContext2D,bar:ArrangementBar,x:number,y:numb
       if(options.showArticulationMarks!==false&&event.hits.some(hit=>(hit.articulation==='buzz'||hit.articulation==='roll')))for(let i=0;i<3;i++)line(c,stemX-4*scale,fromY+(down?1:-1)*(15+i*4)*scale,stemX+4*scale,fromY+(down?1:-1)*(20+i*4)*scale,1.5);
     }
   }
-  if((bar.subdivision===12&&notationQuarterScale(bar)===1)||bar.subdivision===20){const size=bar.subdivision===20?5:3;c.fillStyle=staffInk;c.font=`${10*scale}px Arial`;for(let step=0;step+size<=count;step+=size){const left=xAt(step),right=xAt(step+size-1),top=center-82*scale;line(c,left,top,left,top+4);line(c,left,top,(left+right)/2-6,top);line(c,(left+right)/2+6,top,right,top);line(c,right,top,right,top+4);c.fillText(String(size),(left+right)/2-3,top+3);}}
+  if(bar.beatRhythmGrid?.some(grid=>grid===12)){c.fillStyle=staffInk;c.font=`${10*scale}px Arial`;bar.beatRhythmGrid.forEach((grid,beat)=>{if(grid!==12)return;const left=xAt(beat*12),right=xAt((beat+1)*12),top=center-82*scale;line(c,left,top,left,top+4);line(c,left,top,(left+right)/2-6,top);line(c,(left+right)/2+6,top,right,top);line(c,right,top,right,top+4);c.fillText('3',(left+right)/2-3,top+3);});}else if((bar.subdivision===12&&notationQuarterScale(bar)===1)||bar.subdivision===20||(notationQuarterScale(bar)===1&&(bar.subdivision===24||bar.subdivision===28))){const size=bar.subdivision===20?5:bar.subdivision===24?6:bar.subdivision===28?7:3;c.fillStyle=staffInk;c.font=`${10*scale}px Arial`;for(let step=0;step+size<=count;step+=size){const left=xAt(step),right=xAt(step+size-1),top=center-82*scale;line(c,left,top,left,top+4);line(c,left,top,(left+right)/2-6,top);line(c,(left+right)/2+6,top,right,top);line(c,right,top,right,top+4);c.fillText(String(size),(left+right)/2-3,top+3);}}
   line(c,x,center-20*scale,x,center+20*scale);line(c,x+width,center-20*scale,x+width,center+20*scale);
 }
 export function drawNotationPage(song:DrumSong,bars:ArrangementBar[],view:NotationView,pageIndex:number,cursor?:{barIndex:number;fraction:number}|null,options:NotationOptions=DEFAULT_NOTATION_OPTIONS,selectedRange?:[number,number]){

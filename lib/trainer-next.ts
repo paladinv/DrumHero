@@ -1,12 +1,12 @@
 import { compatibleFillPatterns, isGroovePattern } from "./fill-practice";
 import type { TrainerRoutineStep } from "./trainer-enhancements";
 import type { TrainerRound } from "./trainer";
-import type { Groove, Instrument, PracticePattern, RatedHit } from "./types";
+import type { Groove, TrainerVoice, PracticePattern, RatedHit } from "./types";
 
 export type TrainerTimingZone = "straight" | "offbeat" | "backbeat" | "fill";
 export type TrainerFillFacets = { sticking: string; orchestration: string; length: string; difficulty: string };
 
-export function timingZoneForHit(pattern: PracticePattern, step: number, instrument: Instrument): TrainerTimingZone {
+export function timingZoneForHit(pattern: PracticePattern, step: number, instrument: TrainerVoice): TrainerTimingZone {
   const sections = (pattern as PracticePattern & { trainerFillStepRanges?: Array<[number, number]> }).trainerFillStepRanges;
   if (sections?.some(([start, end]) => step >= start && step < end)) return "fill";
   if (isGroovePattern(pattern) && pattern.style === "Fill study") return "fill";
@@ -26,7 +26,7 @@ export function timingZoneForHit(pattern: PracticePattern, step: number, instrum
 export function getWeakSpotTempoPlan(
   rounds: TrainerRound[],
   pattern: PracticePattern,
-  instrument: Instrument,
+  instrument: TrainerVoice,
   beat: number,
   variationId = "base"
 ) {

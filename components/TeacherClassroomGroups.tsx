@@ -1,15 +1,50 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { User } from "@supabase/supabase-js";
 import { getSongCloudClient, songCloudConfigured } from "@/lib/song-cloud";
+import { EAR_HISTORY_KEY, parseEarHistory } from "@/lib/ear-training";
+import { learnerProfileIdFromBrowser, learnerStorageKey } from "@/lib/learner-profiles";
 
 type Classroom = { id: string; name: string; owner_id: string; created_at: string };
 type Member = { classroom_id: string; user_id: string; display_name: string; joined_at: string };
 type Assignment = { id: string; classroom_id: string; title: string; activity: string; instructions: string; due_at: string | null; created_at: string };
 type Submission = { assignment_id: string; user_id: string; note: string; submitted_at: string };
 type InviteNotice = { classroomId: string; code: string; expiresAt?: string };
+type EarScoreSummary = { scores: number[]; average: number; best: number; count: number };
+
+const EAR_SCORE_CODE = "DH-EAR1:";
+
+function earScoreSummary(note: string): EarScoreSummary | null {
+  const code = note.match(/DH-EAR1:([A-Za-z0-9_-]{1,160})/)?.[1];
+  if (!code) return null;
+  try {
+    const base64 = code.replaceAll("-", "+").replaceAll("_", "/").padEnd(code.length + ((4 - code.length % 4) % 4), "=");
+    const binary = atob(base64);
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    const value = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    if (value.v !== 1 || !Array.isArray(value.s) || value.s.length < 1 || value.s.length > 5
+      || !value.s.every(score => Number.isInteger(score) && Number(score) >= 0 && Number(score) <= 100)) return null;
+    const scores = value.s as number[];
+    return { scores, average: Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length), best: Math.max(...scores), count: scores.length };
+  } catch { return null; }
+}
+
+function visibleSubmissionNote(note: string) {
+  return note.replace(/(?:^|\s)DH-EAR1:[A-Za-z0-9_-]{1,160}/g, " ").trim();
+}
+
+function currentEarScoreCode(): string | null {
+  try {
+    const profileId = learnerProfileIdFromBrowser();
+    const history = parseEarHistory(window.localStorage.getItem(learnerStorageKey(EAR_HISTORY_KEY, profileId)));
+    const scores = history.filter(result => !result.assisted).slice(-5).map(result => Math.round(result.score));
+    if (!scores.length) return null;
+    const code = btoa(JSON.stringify({ v: 1, s: scores })).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "");
+    return `${EAR_SCORE_CODE}${code}`;
+  } catch { return null; }
+}
 
 const activities = [
   ["/learn", "Learn"], ["/practice", "Practice"], ["/trainer", "Trainer"],
@@ -57,10 +92,15 @@ export function TeacherClassroomGroups() {
   const [assignmentInstructions, setAssignmentInstructions] = useState("");
   const [assignmentDueAt, setAssignmentDueAt] = useState("");
   const [submissionDrafts, setSubmissionDrafts] = useState<Record<string, string>>({});
+  const [shareEarScores, setShareEarScores] = useState<Record<string, boolean>>({});
   const [inviteNotice, setInviteNotice] = useState<InviteNotice | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
+  const classroomPanel = useRef<HTMLDetailsElement | null>(null);
+  const classroomPanelOpen = useRef(false);
+  const autoRefreshInFlight = useRef(false);
 
   useEffect(() => { setClient(getSongCloudClient()); }, []);
 
@@ -110,10 +150,21 @@ export function TeacherClassroomGroups() {
       setMessage(messageFrom(error));
     } finally {
       setLoading(false);
+      setLastRefreshedAt(new Date());
     }
   }, [client, user]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!client || !user) return;
+    const timer = window.setInterval(() => {
+      if (!classroomPanelOpen.current || document.visibilityState !== "visible" || autoRefreshInFlight.current) return;
+      autoRefreshInFlight.current = true;
+      void refresh().finally(() => { autoRefreshInFlight.current = false; });
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [client, refresh, user]);
 
   const createClassroom = async (event: FormEvent) => {
     event.preventDefault();
@@ -182,8 +233,14 @@ export function TeacherClassroomGroups() {
     if (!client || !user) return;
     setBusy(true); setMessage("");
     try {
+      const typedNote = (submissionDrafts[assignment.id] ?? "").trim();
+      const earCode = assignment.activity === "/ear-training" && shareEarScores[assignment.id] ? currentEarScoreCode() : null;
+      if (assignment.activity === "/ear-training" && shareEarScores[assignment.id] && !earCode) {
+        throw new Error("No unassisted Ear Training scores are saved on this learner profile yet. Complete a first attempt before sharing a summary.");
+      }
+      const note = [typedNote.slice(0, earCode ? 360 : 500), earCode].filter(Boolean).join("\n");
       const { error } = await client.from("drum_classroom_submissions").upsert({
-        assignment_id: assignment.id, user_id: user.id, note: (submissionDrafts[assignment.id] ?? "").trim(),
+        assignment_id: assignment.id, user_id: user.id, note,
       }, { onConflict: "assignment_id,user_id" });
       if (error) throw error;
       setMessage("Assignment completion shared with the teacher.");
@@ -244,9 +301,9 @@ export function TeacherClassroomGroups() {
 
   if (!songCloudConfigured()) return <details className="teacher-classroom-groups"><summary>Classrooms across devices</summary><p>Configure the app’s sign-in service to create or join shared classrooms.</p></details>;
 
-  return <details className="teacher-classroom-groups">
+  return <details ref={classroomPanel} className="teacher-classroom-groups" onToggle={(event) => { classroomPanelOpen.current = event.currentTarget.open; }}>
     <summary>Shared classrooms and assignments</summary>
-    <p>Sign in with the account panel on this Progress page to create or join a classroom. Only classroom names, assignment titles, due dates, member display names, and short completion notes are shared. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to paste a sight-reading result code into a class submission.</p>
+    <p>Sign in with the account panel on this Progress page to create or join a classroom. Only classroom names, assignment titles, due dates, member display names, and short completion notes are shared. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
     {user ? <>
       <p>Signed in as {user.email ?? "your account"}. Your classroom access is tied to this account.</p>
       <div className="teacher-classroom-forms">
@@ -264,7 +321,7 @@ export function TeacherClassroomGroups() {
         </form>
       </div>
       {inviteNotice && <div className="teacher-classroom-invite" role="status"><strong>New invite code</strong><code>{inviteNotice.code}</code><button type="button" onClick={() => void copyInvite()}>Copy code</button>{inviteNotice.expiresAt && <span>Expires {new Date(inviteNotice.expiresAt).toLocaleDateString()}</span>}<p>Share this once with invited learners. The code cannot be viewed again after leaving this page.</p></div>}
-      <div className="teacher-classroom-heading"><h3>Your classrooms · {classrooms.length}</h3><button type="button" className="button-secondary" onClick={() => void refresh()} disabled={loading || busy}>{loading ? "Refreshing…" : "Refresh"}</button></div>
+      <div className="teacher-classroom-heading"><div><h3>Your classrooms · {classrooms.length}</h3>{lastRefreshedAt && <small>Last checked {lastRefreshedAt.toLocaleTimeString()} · auto-refreshes every 20 seconds while open and visible</small>}</div><button type="button" className="button-secondary" onClick={() => void refresh()} disabled={loading || busy}>{loading ? "Refreshing…" : "Refresh"}</button></div>
       {!classrooms.length ? <p>{loading ? "Loading classrooms…" : "No classrooms yet."}</p> : classrooms.map((classroom) => {
         const isOwner = classroom.owner_id === user.id;
         const ownMembership = members.find((member) => member.classroom_id === classroom.id && member.user_id === user.id);
@@ -294,16 +351,19 @@ export function TeacherClassroomGroups() {
             const assignmentSubmissions = submissions.filter((item) => item.assignment_id === assignment.id);
             const scoredReads = assignmentSubmissions.map(item => sightReadingResult(item.note)).filter((item): item is NonNullable<ReturnType<typeof sightReadingResult>> => item !== null);
             const averageReadingAccuracy = scoredReads.length ? Math.round(scoredReads.reduce((sum, item) => sum + item.accuracy, 0) / scoredReads.length) : null;
+            const sharedEarScores = assignmentSubmissions.map(item => earScoreSummary(item.note)).filter((item): item is EarScoreSummary => item !== null);
+            const averageEarScore = sharedEarScores.length ? Math.round(sharedEarScores.reduce((sum, item) => sum + item.average, 0) / sharedEarScores.length) : null;
             const path = assignment.activity as (typeof activities)[number][0];
             const activityName = activities.find(([activityPath]) => activityPath === path)?.[1] ?? "Practice";
             return <li key={assignment.id}>
               <strong>{assignment.title}</strong><p>{activityName}{assignment.due_at ? ` · Due ${new Date(`${assignment.due_at}T00:00:00`).toLocaleDateString()}` : ""}</p>
               {assignment.instructions && <p>{assignment.instructions}</p>}
               {assignment.activity === "/sight-reading" && <p className="teacher-classroom-reading-summary">Class status · {assignmentSubmissions.length}/{roomMembers.length} submitted{averageReadingAccuracy === null ? " · no result codes shared" : ` · ${averageReadingAccuracy}% average across ${scoredReads.length} shared result${scoredReads.length === 1 ? "" : "s"}`}</p>}
+              {assignment.activity === "/ear-training" && <p className="teacher-classroom-reading-summary">Class status · {assignmentSubmissions.length}/{roomMembers.length} submitted{averageEarScore === null ? " · no Ear Training summaries shared" : ` · ${averageEarScore}% average across ${sharedEarScores.length} learner${sharedEarScores.length === 1 ? "" : "s"} who opted in`}</p>}
               <Link href={path}>Open {activityName}</Link>
               {isOwner && <button type="button" className="button-secondary" onClick={() => void deleteAssignment(assignment)} disabled={busy}>Delete assignment</button>}
-              {isOwner ? <ul className="teacher-classroom-submissions">{assignmentSubmissions.map((submission) => { const read = sightReadingResult(submission.note); return <li key={submission.user_id}><strong>{roomMembers.find((member) => member.user_id === submission.user_id)?.display_name ?? "Learner"}</strong><span>Completed {new Date(submission.submitted_at).toLocaleString()}</span>{read && <p>Sight reading · {read.accuracy}% accuracy · {read.score} score{read.level ? ` · ${read.level}` : ""}{read.meter ? ` · ${read.meter}` : ""}{read.bpm ? ` · ${read.bpm} BPM` : ""}</p>}{submission.note && <p>{submission.note}</p>}</li>; })}{!assignmentSubmissions.length && <li>No submissions yet.</li>}</ul>
-                : <div className="teacher-classroom-submit"><label>Completion note (optional)<textarea value={submissionDrafts[assignment.id] ?? ownSubmission?.note ?? ""} onChange={(event) => setSubmissionDrafts((current) => ({ ...current, [assignment.id]: event.target.value }))} maxLength={500} rows={2} placeholder={assignment.activity === "/sight-reading" ? "Paste a DH-SUB1 result code to share your score." : undefined} /></label><button type="button" onClick={() => void submitCompletion(assignment)} disabled={busy}>{ownSubmission ? "Update completion" : "Mark complete and share"}</button>{ownSubmission && <span>Shared {new Date(ownSubmission.submitted_at).toLocaleString()}</span>}</div>}
+              {isOwner ? <ul className="teacher-classroom-submissions">{assignmentSubmissions.map((submission) => { const read = sightReadingResult(submission.note); const ear = earScoreSummary(submission.note); const note = visibleSubmissionNote(submission.note); return <li key={submission.user_id}><strong>{roomMembers.find((member) => member.user_id === submission.user_id)?.display_name ?? "Learner"}</strong><span>Completed {new Date(submission.submitted_at).toLocaleString()}</span>{read && <p>Sight reading · {read.accuracy}% accuracy · {read.score} score{read.level ? ` · ${read.level}` : ""}{read.meter ? ` · ${read.meter}` : ""}{read.bpm ? ` · ${read.bpm} BPM` : ""}</p>}{ear && <p>Ear Training · {ear.average}% recent average · {ear.best}% best · {ear.count} unassisted scores shared</p>}{note && <p>{note}</p>}</li>; })}{!assignmentSubmissions.length && <li>No submissions yet.</li>}</ul>
+                : <div className="teacher-classroom-submit"><label>Completion note (optional)<textarea value={submissionDrafts[assignment.id] ?? visibleSubmissionNote(ownSubmission?.note ?? "")} onChange={(event) => setSubmissionDrafts((current) => ({ ...current, [assignment.id]: event.target.value }))} maxLength={assignment.activity === "/ear-training" ? 360 : 500} rows={2} placeholder={assignment.activity === "/sight-reading" ? "Paste a DH-SUB1 result code to share your score." : undefined} /></label>{assignment.activity === "/ear-training" && <><label className="teacher-report-consent"><input type="checkbox" checked={shareEarScores[assignment.id] ?? Boolean(earScoreSummary(ownSubmission?.note ?? ""))} onChange={(event) => setShareEarScores((current) => ({ ...current, [assignment.id]: event.target.checked }))} /> Share my five most recent unassisted Ear Training scores with this classroom teacher.</label><small>Only the recent scores, their average, best, and count are shared. Timing details and practice history stay private. Uncheck this box and update the completion to remove the summary.</small></> }<button type="button" onClick={() => void submitCompletion(assignment)} disabled={busy}>{ownSubmission ? "Update completion" : "Mark complete and share"}</button>{ownSubmission && <span>Shared {new Date(ownSubmission.submitted_at).toLocaleString()}</span>}</div>}
             </li>;
           })}</ul> : <p>No assignments yet.</p>}
         </article>;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { Instrument, PracticePattern, RatedHit } from "@/lib/types";
+import { TRAINER_VOICES, type TrainerVoice, type PracticePattern, type RatedHit } from "@/lib/types";
 import type { TrainerRound } from "@/lib/trainer";
 import { getSongCloudClient, readSongCloudCheckpoint } from "@/lib/song-cloud";
 
@@ -54,7 +54,7 @@ export function TrainerRemoteDuet({ patterns, selectedPatternId, bpm, round, liv
   onPrepareTurn: (pattern: PracticePattern, bpm: number) => Promise<boolean>;
   onStartAt: (localFirstBeatEpoch: number) => void;
   onStop: () => void;
-  onRemoteHit: (instrument: Instrument) => void;
+  onRemoteHit: (instrument: TrainerVoice) => void;
 }) {
   const [inviteCode, setInviteCode] = useState("");
   const [roomId, setRoomId] = useState("");
@@ -228,9 +228,9 @@ export function TrainerRemoteDuet({ patterns, selectedPatternId, bpm, round, liv
         const instrument = hit.instrument;
         const turn = planRef.current?.turns[Number(payload.turnIndex)];
         if (payload.senderId === peerIdRef.current && planRef.current?.id === payload.planId && turn && turn.role !== roleRef.current && activeTurnRef.current?.index === turn.index && !receivedHitKeys.current.has(key) &&
-            (instrument === "kick" || instrument === "snare" || instrument === "hihat" || instrument === "tom" || instrument === "crash") && Number.isFinite(hit.atMs) && Number(hit.atMs) >= 0 && Number(hit.atMs) < 600_000) {
+            TRAINER_VOICES.includes(instrument as TrainerVoice) && Number.isFinite(hit.atMs) && Number(hit.atMs) >= 0 && Number(hit.atMs) < 600_000) {
           receivedHitKeys.current.add(key);
-          callbacksRef.current.onRemoteHit(instrument);
+          callbacksRef.current.onRemoteHit(instrument as TrainerVoice);
         }
         return;
       }

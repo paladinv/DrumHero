@@ -14,16 +14,18 @@ export const REFLECTION_QUESTIONS = { free: 'What musical idea would you like to
 export type ImprovisationPrompt = typeof IMPROVISATION_PROMPTS[number];
 export type ImprovisationInput = 'keyboard' | 'touch' | 'midi' | 'unscored';
 export type ImprovisationStyle = typeof IMPROVISATION_STYLES[number];
+export type ImprovisationMotifTask = { name: string; meter: typeof IMPROVISATION_METERS[number]; bars: 2 | 4 | 8; hits: Array<{ step: number; instrument: Instrument }> };
 export type ImprovisationSettings = {
-  mode: 'trading' | 'guided' | 'duet' | 'ensemble'; meter: typeof IMPROVISATION_METERS[number]; bpm: number; phrases: 1 | 2 | 4 | 8; prompt: ImprovisationPrompt; cyclePrompts: boolean; bass: boolean; clickLevel: number;
+  mode: 'trading' | 'guided' | 'duet' | 'ensemble'; meter: typeof IMPROVISATION_METERS[number]; bpm: number; phrases: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; prompt: ImprovisationPrompt; cyclePrompts: boolean; bass: boolean; clickLevel: number;
   developmentOffset: number; challenge: 'none' | 'echo' | 'ending' | 'orchestrate' | 'development' | 'cross-3-2' | 'cross-5-4' | 'custom'; customChallenge: { hits: Array<{ step: number; instrument: Instrument }>; rests: number[]; allowed: Instrument[] }; answerVoice: Instrument; clickTraining: 'steady' | 'alternate' | 'fade'; progression: 'style' | 'one-chord' | 'blues' | 'pop' | 'jazz'; bassLevel: number; accompaniment: 'bass' | 'chords' | 'bass-and-chords'; key: 'C' | 'D' | 'F' | 'G' | 'Bb'; leaveSpace: boolean; intention: string;
   groove: 'style' | 'straight' | 'half-time' | 'four-on-floor' | 'custom'; subdivision: 'eighth' | 'sixteenth' | 'triplet'; customGroove: { bars: 1 | 2 | 4; kick: number[]; snare: number[]; hihat: number[] }; adaptiveDrummer: boolean; playerOneName: string; playerTwoName: string;
   bars: 2 | 4 | 8; openEnded: boolean; style: ImprovisationStyle; difficulty: 'beginner' | 'intermediate' | 'advanced'; density: 'sparse' | 'balanced' | 'busy'; response: 'copy' | 'vary' | 'contrast'; entry: Instrument | 'none'; audibleCues: boolean; fills: boolean; variationSeed: number; adaptiveTempo: boolean; pocketMs: number; swingRatio: number;
   scoreReveal: 'full' | 'one-bar' | 'live';
-  exchangePlan: Array<{ prompt?: ImprovisationPrompt; groove?: ImprovisationSettings['groove']; bpm?: number; meter?: typeof IMPROVISATION_METERS[number]; bars?: 2 | 4 | 8 }>;
+  exchangePlan: Array<{ name?: string; prompt?: ImprovisationPrompt; groove?: ImprovisationSettings['groove']; bpm?: number; meter?: typeof IMPROVISATION_METERS[number]; bars?: 2 | 4 | 8 }>;
   sectionLoop: { section: number; repeats: number } | null;
   kitMix: DrumMixSettings;
   ensemblePlayers: Array<{ name: string; role: Instrument | 'open' | 'listen' }>;
+  motifTask?: ImprovisationMotifTask;
 };
 export const DEFAULT_IMPROVISATION_SETTINGS: ImprovisationSettings = { mode: 'trading', meter: '4/4', bpm: 80, phrases: 4, prompt: 'free', cyclePrompts: false, bass: true, clickLevel: 0.5, bars: 4, openEnded: false, style: 'rock', difficulty: 'beginner', density: 'balanced', response: 'vary', entry: 'kick', audibleCues: false, fills: true, variationSeed: 0, adaptiveTempo: false, pocketMs: 0, swingRatio: 67, scoreReveal: 'full', exchangePlan: [], sectionLoop: null, kitMix: DEFAULT_DRUM_MIX, ensemblePlayers: [{ name: 'Player 1', role: 'open' }, { name: 'Player 2', role: 'open' }, { name: 'Player 3', role: 'open' }], developmentOffset: 0, challenge: 'none', customChallenge: { hits: [], rests: [], allowed: ['kick', 'snare'] }, answerVoice: 'tom', clickTraining: 'steady', progression: 'style', bassLevel: 0.7, accompaniment: 'bass', key: 'C', leaveSpace: false, intention: '', groove: 'style', subdivision: 'eighth', customGroove: { bars: 1, kick: [0, 8], snare: [4, 12], hihat: [0, 4, 8, 12] }, adaptiveDrummer: false, playerOneName: 'Player 1', playerTwoName: 'Player 2' };
 export type ImprovisationPhase = 'idle' | 'loading' | 'count-in' | 'partner' | 'player' | 'paused' | 'complete' | 'stopped';
@@ -41,7 +43,7 @@ export function normalizeImprovisationSettings(value: Partial<ImprovisationSetti
   const safeGrid = (values: unknown, fallback: number[]) => Array.isArray(values) ? [...new Set(values.filter((step): step is number => Number.isInteger(step) && step >= 0 && step <= 223))].sort((a, b) => a - b).slice(0, 224) : fallback;
   const meter = IMPROVISATION_METERS.includes(value.meter as typeof IMPROVISATION_METERS[number]) ? value.meter! : '4/4';
   const bars = value.bars === 2 || value.bars === 8 ? value.bars : 4;
-  const phrases = value.phrases === 1 || value.phrases === 2 || value.phrases === 8 ? value.phrases : 4;
+  const phrases = Number.isInteger(value.phrases) && value.phrases! >= 1 && value.phrases! <= 8 ? value.phrases! as ImprovisationSettings['phrases'] : 4;
   const [meterNumerator, meterDenominator] = meter.split('/').map(Number);
   const scoreSteps = bars * meterNumerator * (meterDenominator === 4 ? 4 : 2);
   const customGroove = value.customGroove && typeof value.customGroove === 'object' ? value.customGroove : DEFAULT_IMPROVISATION_SETTINGS.customGroove;
@@ -50,8 +52,18 @@ export function normalizeImprovisationSettings(value: Partial<ImprovisationSetti
   const customHitMap = new Map(customHits.map(hit => [`${hit.step}:${hit.instrument}`, hit]));
   const customAllowedValues = Array.isArray(customChallenge.allowed) ? new Set(customChallenge.allowed.filter((voice): voice is Instrument => VOICES.includes(voice))) : new Set<Instrument>(DEFAULT_IMPROVISATION_SETTINGS.customChallenge.allowed);
   const customAllowed = VOICES.filter(voice => customAllowedValues.has(voice));
+  const motifValue = value.motifTask;
+  const motifTask: ImprovisationMotifTask | undefined = motifValue && typeof motifValue === 'object' && IMPROVISATION_METERS.includes(motifValue.meter as ImprovisationMotifTask['meter']) && [2, 4, 8].includes(motifValue.bars) && Array.isArray(motifValue.hits)
+    ? (() => {
+      const [motifNumerator, motifDenominator] = motifValue.meter.split('/').map(Number);
+      const motifMaxStep = motifValue.bars * motifNumerator * (motifDenominator === 4 ? 4 : 2);
+      const hits = motifValue.hits.flatMap(hit => hit && Number.isFinite(hit.step) && hit.step >= 0 && hit.step < motifMaxStep && VOICES.includes(hit.instrument) ? [{ step: Math.round(hit.step * 1000) / 1000, instrument: hit.instrument }] : []).slice(0, 64);
+      return hits.length ? { name: typeof motifValue.name === 'string' ? motifValue.name.trim().slice(0, 64) || 'Saved motif' : 'Saved motif', meter: motifValue.meter as ImprovisationMotifTask['meter'], bars: motifValue.bars as 2 | 4 | 8, hits } : undefined;
+    })()
+    : undefined;
   const exchangePlan = Array.isArray(value.exchangePlan) ? value.exchangePlan.slice(0, phrases).map(entry => {
     const plan: ImprovisationSettings['exchangePlan'][number] = {};
+    if (entry && typeof entry.name === 'string') plan.name = entry.name.trim().slice(0, 80);
     if (entry && IMPROVISATION_PROMPTS.includes(entry.prompt as ImprovisationPrompt)) plan.prompt = entry.prompt;
     if (entry && ['style', 'straight', 'half-time', 'four-on-floor', 'custom'].includes(entry.groove ?? '')) plan.groove = entry.groove;
     if (entry && Number.isFinite(entry.bpm)) plan.bpm = Math.max(40, Math.min(200, Math.round(entry.bpm!)));
@@ -104,6 +116,7 @@ export function normalizeImprovisationSettings(value: Partial<ImprovisationSetti
     sectionLoop,
     kitMix: normalizeDrumMix(value.kitMix ?? DEFAULT_DRUM_MIX),
     ensemblePlayers,
+    ...(motifTask ? { motifTask } : {}),
     entry: value.entry === 'none' || VOICES.includes(value.entry as Instrument) ? value.entry! : 'kick',
     audibleCues: value.audibleCues === true,
     fills: value.fills !== false,
@@ -645,6 +658,7 @@ export function comparableImprovisationSessions(history: ImprovisationSummary[],
 export const CHALLENGE_LABELS = { none: 'Open improvisation', echo: 'Echo the rhythm', ending: 'Keep the opening, change the ending', orchestrate: 'Move the rhythm to another drum', development: 'Develop one motif over four exchanges', 'cross-3-2': 'Cross rhythm · three over two', 'cross-5-4': 'Cross rhythm · five over four', custom: 'Build a custom challenge' } as const;
 export function challengeReference(settings: ImprovisationSettings): PatternHit[] {
   const { numerator, stepsPerPulse, stepsPerBar } = meterParts(settings);
+  if (settings.challenge === 'development' && settings.motifTask) return settings.motifTask.hits.map(hit => ({ ...hit, velocityTarget: 90 }));
   if (settings.challenge === 'custom') return settings.customChallenge.hits.map(hit => ({ ...hit, velocityTarget: 90 }));
   if (settings.challenge === 'cross-3-2') return Array.from({ length: settings.bars }, (_, bar) => {
     const cycle = 2 * stepsPerPulse, cycles = Math.ceil(stepsPerBar / cycle);

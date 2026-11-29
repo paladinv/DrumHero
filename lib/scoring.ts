@@ -1,4 +1,4 @@
-import type { HitRating, Instrument, RatedHit, SessionResult } from "./types";
+import type { HitRating, TrainerVoice, RatedHit, SessionResult } from "./types";
 
 export function classifyOffset(offsetMs: number): HitRating {
   const absolute = Math.abs(offsetMs);
@@ -34,7 +34,7 @@ export function summarizeHits(hits: RatedHit[], patternId: string, patternName: 
   return { id: `${patternId}-${playedAt}`, patternId, patternName, bpm, playedAt, score, accuracy, ...counts, maxCombo };
 }
 
-export function findClosestExpected<T extends { at: number; instrument: Instrument; matched: boolean }>(now: number, expected: T[], instrument: Instrument, accepts?: (hit: T) => boolean) {
+export function findClosestExpected<T extends { at: number; instrument: TrainerVoice; matched: boolean }>(now: number, expected: T[], instrument: TrainerVoice, accepts?: (hit: T) => boolean) {
   let bestIndex = -1;
   let bestOffset = Number.POSITIVE_INFINITY;
   expected.forEach((hit, index) => {

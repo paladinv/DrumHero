@@ -1,8 +1,8 @@
-import type { Groove, Instrument, SongPartHit } from "./types";
+import { SONG_INSTRUMENTS, TRAINER_VOICES, type Groove, type SongPartHit, type TrainerVoice } from "./types";
 
 export const CUSTOM_GROOVES_KEY = "drum-hero:custom-grooves:v1";
 export const CUSTOM_GROOVES_EVENT = "drum-hero:custom-grooves-change";
-const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const voices: readonly TrainerVoice[] = TRAINER_VOICES;
 
 export function createCustomGrooveId() {
   const token = typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -20,14 +20,14 @@ export function parseCustomGrooves(raw: string | null): Groove[] {
     return value.flatMap((item): Groove[] => {
       if (!item || typeof item !== "object") return [];
       const candidate = item as Partial<Groove>;
-      const cells = candidate.beats && candidate.subdivision ? candidate.beats * candidate.subdivision / 4 : 0;
+      const cells = candidate.beats && candidate.subdivision ? Math.ceil(candidate.beats * candidate.subdivision / 4) : 0;
       const trainerFillStepRanges = candidate.trainerFillStepRanges;
       const validFillRanges = trainerFillStepRanges === undefined || (Array.isArray(trainerFillStepRanges) && trainerFillStepRanges.length <= 16 && trainerFillStepRanges.every((range) => Array.isArray(range) && range.length === 2 && Number.isInteger(range[0]) && Number.isInteger(range[1]) && range[0] >= 0 && range[1] > range[0] && range[1] <= cells));
       if (typeof candidate.id !== "string" || !candidate.id.startsWith("custom-") || seen.has(candidate.id) ||
           typeof candidate.name !== "string" || !candidate.name.trim() || candidate.name.length > 60 ||
           typeof candidate.description !== "string" || typeof candidate.style !== "string" ||
           typeof candidate.focus !== "string" || !Number.isInteger(candidate.subdivision) || candidate.subdivision! < 4 || candidate.subdivision! > 240 || candidate.subdivision! % 4 !== 0 ||
-          !Number.isFinite(candidate.beats) || candidate.beats! <= 0 || !Number.isInteger(cells) || cells > 2048 ||
+          !Number.isFinite(candidate.beats) || candidate.beats! <= 0 || cells < 1 || cells > 2048 ||
           !["Beginner", "Intermediate", "Advanced"].includes(candidate.level ?? "") ||
           !Number.isFinite(candidate.defaultBpm) || candidate.defaultBpm! < 40 || candidate.defaultBpm! > 200 ||
           !Array.isArray(candidate.hits) || candidate.hits.length > 2048 || !validFillRanges ||
@@ -56,7 +56,7 @@ export function parseCustomGrooves(raw: string | null): Groove[] {
         ...(Array.isArray(trainerFillStepRanges) ? { trainerFillStepRanges: trainerFillStepRanges.map(range => [range[0], range[1]] as [number, number]) } : {}),
         ...(candidate.tupletLabel ? { tupletLabel: candidate.tupletLabel } : {}),
         ...(candidate.tupletGroupSteps ? { tupletGroupSteps: candidate.tupletGroupSteps } : {}),
-        songPattern: candidate.songPattern && Array.isArray(candidate.songPattern.hits) && candidate.songPattern.hits.length <= 256 && candidate.songPattern.hits.every(hit => hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < cells && ["kick","snare","hihat","openhat","ride","rimshot","tom","crash","cowbell","shaker","tambourine"].includes(hit.instrument)) ? { hits: candidate.songPattern.hits.map((hit): SongPartHit => ({ step:hit.step,instrument:hit.instrument,accent:hit.accent===true, velocity: typeof hit.velocity === "number" && Number.isFinite(hit.velocity) ? Math.max(1,Math.min(127,Math.round(hit.velocity))) : undefined,ghost:hit.ghost===true,sticking:hit.sticking==="R"||hit.sticking==="L"?hit.sticking:undefined,articulation:["normal","flam","drag","buzz","roll","choke","foot-splash"].includes(hit.articulation??"")?hit.articulation:undefined,timingOffsetMs:typeof hit.timingOffsetMs==="number"&&Number.isFinite(hit.timingOffsetMs)?Math.max(-1000,Math.min(1000,hit.timingOffsetMs)):undefined })) } : undefined,
+        songPattern: candidate.songPattern && Array.isArray(candidate.songPattern.hits) && candidate.songPattern.hits.length <= 256 && candidate.songPattern.hits.every(hit => hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < cells && SONG_INSTRUMENTS.includes(hit.instrument)) ? { hits: candidate.songPattern.hits.map((hit): SongPartHit => ({ step:hit.step,instrument:hit.instrument,accent:hit.accent===true, velocity: typeof hit.velocity === "number" && Number.isFinite(hit.velocity) ? Math.max(1,Math.min(127,Math.round(hit.velocity))) : undefined,ghost:hit.ghost===true,sticking:hit.sticking==="R"||hit.sticking==="L"?hit.sticking:undefined,articulation:["normal","flam","drag","buzz","roll","choke","foot-splash"].includes(hit.articulation??"")?hit.articulation:undefined,timingOffsetMs:typeof hit.timingOffsetMs==="number"&&Number.isFinite(hit.timingOffsetMs)?Math.max(-1000,Math.min(1000,hit.timingOffsetMs)):undefined })) } : undefined,
         hits
       }];
     }).slice(0, 100);

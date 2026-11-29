@@ -7,7 +7,7 @@ import { patterns } from "@/lib/curriculum";
 import { allSongs, readActiveSongLibrary, readSongLibrary, recordSongScore, songPartPattern, writeSongLibrary } from "@/lib/song-library";
 import { classifyOffset, findClosestExpected, stepDurationMs, summarizeHits } from "@/lib/scoring";
 import { CUSTOM_GROOVES_EVENT, readCustomGrooves } from "@/lib/custom-grooves";
-import type { Instrument, PracticePattern, RatedHit, SessionResult } from "@/lib/types";
+import { trainerVoiceToKitInstrument, type Instrument, type PracticePattern, type RatedHit, type SessionResult, type TrainerVoice } from "@/lib/types";
 import { useProgress } from "./ProgressProvider";
 import { DrumKitCanvas, type DrumKitCanvasHandle } from "./DrumKitCanvas";
 import { SongLinkedPractice } from "./SongLinkedPractice";
@@ -16,10 +16,12 @@ import { localizedPattern } from "@/lib/teaching-pattern-display";
 import { TrainerNotationView } from "./TrainerNotationView";
 
 type Mode="idle"|"loading"|"count-in"|"playing"|"paused"|"results";
-type ExpectedHit={at:number;instrument:Instrument;matched:boolean};
+type ExpectedHit={at:number;instrument:TrainerVoice;matched:boolean};
 function preferredTempo(pattern: PracticePattern, bpm: number) { return Math.min(pattern.tempoRange[1], Math.max(pattern.tempoRange[0], bpm)); }
-const instruments:Array<{id:Instrument;key:string;code:string}>=[
-  {id:"kick",key:"Space",code:"Space"},{id:"snare",key:"F",code:"KeyF"},{id:"hihat",key:"J",code:"KeyJ"},{id:"tom",key:"K",code:"KeyK"},{id:"crash",key:"L",code:"KeyL"}
+const instruments:Array<{id:TrainerVoice;key:string;code:string;label:string}>=[
+  {id:"kick",key:"Space",code:"Space",label:"Kick"},{id:"snare",key:"F",code:"KeyF",label:"Snare"},{id:"hihat",key:"J",code:"KeyJ",label:"Hi-hat"},{id:"tom",key:"K",code:"KeyK",label:"Tom"},{id:"crash",key:"L",code:"KeyL",label:"Crash"},
+  {id:"openhat",key:"U",code:"KeyU",label:"Open hat"},{id:"ride",key:"I",code:"KeyI",label:"Ride"},{id:"rimshot",key:"O",code:"KeyO",label:"Rimshot"},
+  {id:"tomHigh",key:"1",code:"Digit1",label:"High tom"},{id:"tomLow",key:"2",code:"Digit2",label:"Low tom"},{id:"cowbell",key:"3",code:"Digit3",label:"Cowbell"},{id:"shaker",key:"4",code:"Digit4",label:"Shaker"},{id:"tambourine",key:"5",code:"Digit5",label:"Tambourine"}
 ];
 
 export function PracticePad({initialPatternId}:{initialPatternId?:string}){
@@ -116,14 +118,14 @@ export function PracticePad({initialPatternId}:{initialPatternId?:string}){
   const pause=()=>{if(modeRef.current!=="playing")return;pauseAtRef.current=performance.now();clearClock();setMode("paused")};
   const resume=()=>{if(modeRef.current!=="paused")return;const shift=performance.now()-pauseAtRef.current;startAtRef.current+=shift;expectedRef.current.forEach((hit)=>{hit.at+=shift});setMode("playing");startClock()};
 
-  const hit=useCallback((instrument:Instrument,source:"keyboard"|"touch"="touch")=>{
+  const hit=useCallback((instrument:TrainerVoice,source:"keyboard"|"touch"="touch")=>{
     if(modeRef.current!=="playing")return;
     inputModeRef.current=source;
     const now=performance.now();const closest=findClosestExpected(now,expectedRef.current,instrument);
     let value:RatedHit;
     if(closest.index>=0&&Math.abs(closest.offset)<=100){expectedRef.current[closest.index].matched=true;value={instrument,rating:classifyOffset(closest.offset),offsetMs:Math.round(closest.offset)}}
     else value={instrument,rating:"extra",offsetMs:null};
-    appendRated(value);kitRef.current?.hit(instrument);if(progress.settings.sound)audioRef.current?.hit(instrument);
+    appendRated(value);kitRef.current?.hit(trainerVoiceToKitInstrument(instrument));if(progress.settings.sound)audioRef.current?.hit(instrument);
   },[appendRated,progress.settings.sound]);
 
   useEffect(()=>{
@@ -150,7 +152,7 @@ export function PracticePad({initialPatternId}:{initialPatternId?:string}){
         <div className="transport">{mode==="idle"||mode==="results"?<button id="start-btn" className="button" onClick={(event)=>{event.currentTarget.blur();start()}}>{mode==="results"?t("Try again"):t("Start 4-count")}</button>:null}{mode==="playing"?<button className="button" onClick={pause}>{t("Pause")}</button>:null}{mode==="paused"?<button className="button" onClick={resume}>{t("Resume")}</button>:null}<button className="button-secondary" onClick={reset} disabled={mode==="idle"}>{t("Reset")}</button><span className="audio-status" role="status">{audioMessage}</span></div>
         {mode==="count-in"?<div className="count-in" role="status" aria-live="assertive"><span>{t("Get ready")}</span><strong>{countIn}</strong></div>:null}
       </div>
-      <div className="drum-pads" aria-label="Playable drum pads">{instruments.map((instrument)=><button className={`drum-pad pad-${instrument.id}`} key={instrument.id} onPointerDown={()=>hit(instrument.id)} disabled={mode!=="playing"}><span>{instrument.id}</span><kbd>{instrument.key}</kbd></button>)}</div>
+      <div className="drum-pads" aria-label="Playable drum pads">{instruments.map((instrument)=><button className={`drum-pad pad-${instrument.id}`} key={instrument.id} onPointerDown={()=>hit(instrument.id)} disabled={mode!=="playing"}><span>{instrument.label}</span><kbd>{instrument.key}</kbd></button>)}</div>
     </section>
     <aside className="score-panel" aria-label={t("Live timing score")}><span className="label">{t("Live feedback")}</span><strong className="live-score">{result?.score??live.score}</strong><span>score</span><div className="score-grid"><div><b>{result?.great??live.great}</b><span>{t("Great")}</span></div><div><b>{result?.good??live.good}</b><span>{t("Good")}</span></div><div><b>{result?.miss??live.miss}</b><span>{t("Miss")}</span></div><div><b>{result?.extra??live.extra}</b><span>{t("Extra")}</span></div></div><div className="last-hit" role="status" aria-live="polite">{lastHit?<><strong className={`rating-${lastHit.rating}`}>{t(({great:"Great",good:"Good",miss:"Miss",extra:"Extra"})[lastHit.rating])}</strong><span>{lastHit.offsetMs===null?lastHit.instrument:`${lastHit.offsetMs>0?"+":""}${lastHit.offsetMs} ms · ${lastHit.instrument}`}</span></>:<span>{t("Your latest hit appears here.")}</span>}</div>{result?<div className="result-summary"><h3 ref={resultHeadingRef} tabIndex={-1}>{t("Loop complete")}</h3><p><strong>{result.accuracy}%</strong> {t("accuracy")} · <strong>{result.maxCombo}</strong> max combo</p></div>:null}<p className="scoring-note">{t("Great")} ≤ 50 ms · {t("Good")} ≤ 100 ms. Alt+F toggles fullscreen.</p></aside>
   </div>;

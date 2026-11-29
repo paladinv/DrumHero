@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { comparableRounds } from "@/lib/trainer-coaching";
 import type { TrainerRound } from "@/lib/trainer";
-import type { Instrument, PracticePattern } from "@/lib/types";
+import type { TrainerVoice, PracticePattern } from "@/lib/types";
 import { TrainerNotationView } from "@/components/TrainerNotationView";
 
 export function TrainerNextDrill({ round, rounds, pattern, disabled, onIsolateVoice, onChangeTempo }: {
@@ -11,7 +11,7 @@ export function TrainerNextDrill({ round, rounds, pattern, disabled, onIsolateVo
   rounds: TrainerRound[];
   pattern: PracticePattern;
   disabled: boolean;
-  onIsolateVoice: (instrument: Instrument, bpm: number) => void;
+  onIsolateVoice: (instrument: TrainerVoice, bpm: number) => void;
   onChangeTempo: (bpm: number) => void;
 }) {
   const suggestion = useMemo(() => {
@@ -20,9 +20,9 @@ export function TrainerNextDrill({ round, rounds, pattern, disabled, onIsolateVo
       .filter(item => item.mode === "scored" && item.result && !item.inputClipped && !item.uncertainDetections && !item.focusedDrill && !item.learningMode)
       .sort((a, b) => b.playedAt.localeCompare(a.playedAt)).slice(0, 5);
     const measured = attempts.length ? attempts : [round];
-    const voices = new Map<Instrument, { total: number; clean: number; rounds: number }>();
+    const voices = new Map<TrainerVoice, { total: number; clean: number; rounds: number }>();
     for (const attempt of measured) {
-      const seen = new Set<Instrument>();
+      const seen = new Set<TrainerVoice>();
       for (const hit of attempt.hits ?? []) {
         if (hit.rating === "extra" || hit.transition === "landing") continue;
         const value = voices.get(hit.instrument) ?? { total: 0, clean: 0, rounds: 0 };

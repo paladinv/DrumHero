@@ -1,4 +1,4 @@
-import type { Instrument, PracticePattern, RatedHit } from './types';
+import type { TrainerVoice, PracticePattern, RatedHit } from './types';
 import { expectedRoundHits, type TrainerRound, type TrainerFeel } from './trainer';
 
 export type LearningMode = 'normal' | 'listen-copy-solo' | 'build-limbs';
@@ -11,7 +11,7 @@ export function comparableRounds(rounds: TrainerRound[], current: TrainerRound) 
   return rounds.filter(r => r.patternId === current.patternId && (r.variationId ?? "base") === (current.variationId ?? "base") && r.mode === current.mode && r.source === current.source && Math.abs(r.bpm - current.bpm) <= 5 && (r.feel ?? 'straight') === (current.feel ?? 'straight') && (r.limbFocus ?? 'all') === (current.limbFocus ?? 'all') && (r.adaptation ?? 'standard') === (current.adaptation ?? 'standard') && (r.swingRatio ?? 2 / 3) === (current.swingRatio ?? 2 / 3) && (r.pocketMs ?? 35) === (current.pocketMs ?? 35) && (r.inputProfile ?? r.source) === (current.inputProfile ?? current.source) && r.targetVoice === current.targetVoice && (r.voicePractice ?? 'all') === (current.voicePractice ?? 'all') && r.voiceFocus === current.voiceFocus && r.voiceLayerCount === current.voiceLayerCount && !r.uncertainDetections && !r.inputClipped && !current.uncertainDetections && !current.inputClipped && !r.focusedDrill && !r.learningMode && !current.learningMode);
 }
 export function nextCoaching(round: TrainerRound, pattern: PracticePattern) {
-  const groups = new Map<string, { instrument: Instrument; beat: number; misses: number; offsets: number[] }>();
+  const groups = new Map<string, { instrument: TrainerVoice; beat: number; misses: number; offsets: number[] }>();
   for (const hit of round.hits ?? []) {
     if (hit.step === undefined || hit.transition === 'landing') continue;
     const beat = Math.floor(hit.step / (pattern.subdivision / 4)) + 1;
