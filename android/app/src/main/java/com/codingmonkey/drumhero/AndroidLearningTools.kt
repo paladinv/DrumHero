@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -130,7 +131,7 @@ internal fun AndroidSetlistsScreen(
     fun saveSetlist() {
         val id = editingId.ifBlank { UUID.randomUUID().toString() }
         val previous = setlists.firstOrNull { it.optString("id") == id }
-        val value = JSONObject()
+        val value = JSONObject(previous?.toString() ?: "{}")
             .put("id", id)
             .put("name", name.trim().ifBlank { "Untitled setlist" })
             .put("createdAt", previous?.optString("createdAt").orEmpty().ifBlank { androidNow() })
@@ -430,7 +431,7 @@ private fun patternFromJson(row: JSONObject): DrumPattern? = runCatching {
 }.getOrNull()
 
 @Composable
-internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording: (JSONObject) -> Unit, onBack: () -> Unit) {
+internal fun AndroidRecordingsScreen(songs: List<JSONObject>, store: DrumProgressStore, onExportRecording: (JSONObject) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var recordings by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -444,6 +445,20 @@ internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording
     var renameTakeId by remember { mutableStateOf("") }
     var renameDraft by remember { mutableStateOf("") }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playbackSpeed by remember { mutableStateOf(1f) }
+    var selectedSongId by remember { mutableStateOf(songs.firstOrNull()?.optString("id").orEmpty()) }
+    val selectedSong = songs.firstOrNull { it.optString("id") == selectedSongId }
+    val selectedSections = selectedSong?.optJSONArray("sections")?.let { rows -> (0 until rows.length()).mapNotNull(rows::optJSONObject) }.orEmpty()
+    var selectedSectionId by remember { mutableStateOf(selectedSections.firstOrNull()?.optString("id").orEmpty()) }
+    val selectedSection = selectedSections.firstOrNull { it.optString("id") == selectedSectionId }
+    val selectedParts = selectedSection?.optJSONArray("parts")?.let { rows -> (0 until rows.length()).mapNotNull(rows::optJSONObject) }.orEmpty()
+    var selectedPartId by remember { mutableStateOf(selectedParts.firstOrNull()?.optString("id").orEmpty()) }
+    val selectedPart = selectedParts.firstOrNull { it.optString("id") == selectedPartId }
+    val selectedBarCount = if (selectedSong != null && selectedSection != null && selectedPart != null) portableSongPartBarCount(selectedSong, selectedSection, selectedPart) else 0
+    var selectedBar by remember { mutableIntStateOf(0) }
+    var practiceNote by remember { mutableStateOf("") }
+    var linkTakeId by remember { mutableStateOf("") }
+    var linkMessage by remember { mutableStateOf("") }
     LaunchedEffect(store) { recordings = withContext(Dispatchers.IO) { store.localRecordings() } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startTakeRecording(context, { mediaRecorder, id, started -> recording = mediaRecorder; recordingId = id; recordingStarted = started; recordingElapsedTick = started; status = "Recording locally. Tap Stop to save this take." }) { error -> status = error }
@@ -451,6 +466,37 @@ internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording
     }
     LaunchedEffect(recording) { while (recording != null) { delay(500); recordingElapsedTick = SystemClock.elapsedRealtime() } }
     fun stopPlayback() { runCatching { player?.stop() }; runCatching { player?.release() }; player = null; playingId = "" }
+    fun editScoreLink(take: JSONObject) {
+        linkTakeId = take.optString("id")
+        selectedSongId = take.optString("songId").ifBlank { songs.firstOrNull()?.optString("id").orEmpty() }
+        val song = songs.firstOrNull { it.optString("id") == selectedSongId }
+        val sections = song?.optJSONArray("sections")?.let { rows -> (0 until rows.length()).mapNotNull(rows::optJSONObject) }.orEmpty()
+        selectedSectionId = take.optString("sectionId").ifBlank { sections.firstOrNull()?.optString("id").orEmpty() }
+        val section = sections.firstOrNull { it.optString("id") == selectedSectionId }
+        val parts = section?.optJSONArray("parts")?.let { rows -> (0 until rows.length()).mapNotNull(rows::optJSONObject) }.orEmpty()
+        selectedPartId = take.optString("partId").ifBlank { parts.firstOrNull()?.optString("id").orEmpty() }
+        selectedBar = take.optInt("bar", 0).coerceAtLeast(0)
+        practiceNote = take.optString("practiceNote")
+    }
+    fun saveScoreLink(take: JSONObject) {
+        val song = selectedSong; val section = selectedSection; val part = selectedPart
+        val updated = JSONObject(take.toString()).apply {
+            remove("songId"); remove("songTitle"); remove("sectionId"); remove("sectionName")
+            remove("partId"); remove("partName"); remove("bar"); remove("scoreBpm")
+            put("practiceNote", practiceNote.trim().take(500))
+            if (song != null && section != null && part != null && selectedBar in 0 until selectedBarCount) {
+                put("songId", song.optString("id")).put("songTitle", song.optString("title"))
+                put("sectionId", section.optString("id")).put("sectionName", section.optString("name"))
+                put("partId", part.optString("id")).put("partName", part.optString("name"))
+                put("bar", selectedBar).put("scoreBpm", part.optInt("bpm", song.optInt("bpm", 80)).coerceIn(40, 200))
+            }
+        }
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { store.saveLocalRecording(updated) } }
+                .onSuccess { recordings = withContext(Dispatchers.IO) { store.localRecordings() }; linkTakeId = ""; linkMessage = "Score link and note saved." }
+                .onFailure { linkMessage = it.localizedMessage ?: "Could not save the score link." }
+        }
+    }
     fun stopAndSaveRecording() {
         val active = recording ?: return
         val id = recordingId
@@ -465,6 +511,16 @@ internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording
             else {
                 val row = JSONObject().put("id", id).put("title", title.trim().ifBlank { "Practice take ${recordings.size + 1}" }.take(80))
                     .put("createdAt", androidNow()).put("durationMs", duration).put("sizeBytes", file.length()).put("mimeType", "audio/mp4")
+                    .put("practiceNote", practiceNote.trim().take(500))
+                    .apply {
+                        val song = selectedSong; val section = selectedSection; val part = selectedPart
+                        if (song != null && section != null && part != null && selectedBar in 0 until selectedBarCount) {
+                            put("songId", song.optString("id")).put("songTitle", song.optString("title"))
+                            put("sectionId", section.optString("id")).put("sectionName", section.optString("name"))
+                            put("partId", part.optString("id")).put("partName", part.optString("name"))
+                            put("bar", selectedBar).put("scoreBpm", part.optInt("bpm", song.optInt("bpm", 80)).coerceIn(40, 200))
+                        }
+                    }
                 scope.launch {
                     runCatching { withContext(Dispatchers.IO) { store.saveLocalRecording(row) } }
                         .onSuccess { recordings = withContext(Dispatchers.IO) { store.localRecordings() }; status = "Take saved on this device · ${formatDuration(duration)}." }
@@ -486,22 +542,53 @@ internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Practice recordings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Button(onClick = onBack, enabled = recording == null) { Text("Back to tools") }
-        Text("Microphone audio is written to this app’s private storage. It is not included in progress sync or learning archives. Use a full local backup or export a take to move it to another device.", fontSize = 12.sp, color = androidx.compose.ui.graphics.Color.DarkGray)
-        OutlinedTextField(value = title, onValueChange = { title = it.take(80) }, label = { Text("Take name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = recording == null)
+        Text(stringResource(R.string.recording_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Button(onClick = onBack, enabled = recording == null) { Text(stringResource(R.string.recording_back_tools)) }
+        Text(stringResource(R.string.recording_storage_notice), fontSize = 12.sp, color = androidx.compose.ui.graphics.Color.DarkGray)
+        OutlinedTextField(value = title, onValueChange = { title = it.take(80) }, label = { Text(stringResource(R.string.recording_take_name_optional)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = recording == null)
+        if (songs.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (linkTakeId.isBlank()) stringResource(R.string.recording_score_link_next) else stringResource(R.string.recording_score_link_edit), fontWeight = FontWeight.Bold)
+                    AndroidOptionPicker(stringResource(R.string.recording_song), songs.map { it.optString("id") to it.optString("title", "Untitled song") }, selectedSongId) { id ->
+                        selectedSongId = id
+                        val firstSection = songs.firstOrNull { it.optString("id") == id }?.optJSONArray("sections")?.optJSONObject(0)
+                        selectedSectionId = firstSection?.optString("id").orEmpty()
+                        selectedPartId = firstSection?.optJSONArray("parts")?.optJSONObject(0)?.optString("id").orEmpty()
+                        selectedBar = 0
+                    }
+                    if (selectedSections.isNotEmpty()) AndroidOptionPicker(stringResource(R.string.recording_section), selectedSections.map { it.optString("id") to it.optString("name", "Section") }, selectedSectionId) { id ->
+                        selectedSectionId = id
+                        val firstPart = selectedSections.firstOrNull { it.optString("id") == id }?.optJSONArray("parts")?.optJSONObject(0)
+                        selectedPartId = firstPart?.optString("id").orEmpty()
+                        selectedBar = 0
+                    }
+                    if (selectedParts.isNotEmpty()) AndroidOptionPicker(stringResource(R.string.recording_part), selectedParts.map { it.optString("id") to it.optString("name", "Part") }, selectedPartId) { selectedPartId = it; selectedBar = 0 }
+                    if (selectedBarCount > 0) AndroidOptionPicker(stringResource(R.string.recording_bar), (0 until selectedBarCount).map { it.toString() to "Bar ${it + 1}" }, selectedBar.toString()) { selectedBar = it.toIntOrNull() ?: 0 }
+                    OutlinedTextField(value = practiceNote, onValueChange = { practiceNote = it.take(500) }, label = { Text(stringResource(R.string.recording_practice_note)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, enabled = recording == null)
+                    if (linkTakeId.isNotBlank()) {
+                        val linkedTake = recordings.firstOrNull { it.optString("id") == linkTakeId }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (linkedTake != null) Button(onClick = { saveScoreLink(linkedTake) }, enabled = recording == null) { Text(stringResource(R.string.recording_save_score_link)) }
+                            Button(onClick = { linkTakeId = ""; practiceNote = ""; linkMessage = "" }) { Text(stringResource(R.string.recording_cancel)) }
+                        }
+                    }
+                    if (linkMessage.isNotBlank()) Text(linkMessage, color = androidx.compose.ui.graphics.Color(0xFF166456), modifier = Modifier.semantics { contentDescription = linkMessage })
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (recording == null) Button(onClick = {
                 stopPlayback()
                 if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     startTakeRecording(context, { mediaRecorder, id, started -> recording = mediaRecorder; recordingId = id; recordingStarted = started; recordingElapsedTick = started; status = "Recording locally. Tap Stop to save this take." }) { error -> status = error }
                 } else permission.launch(Manifest.permission.RECORD_AUDIO)
-            }) { Text("Start recording") }
-            else Button(onClick = ::stopAndSaveRecording) { Text("Stop and save take") }
+            }) { Text(stringResource(R.string.recording_start)) }
+            else Button(onClick = ::stopAndSaveRecording) { Text(stringResource(R.string.recording_stop_save)) }
         }
-        if (recording != null) Text("Recording · ${formatDuration((recordingElapsedTick - recordingStarted).coerceAtLeast(0))}", fontWeight = FontWeight.Bold, color = androidx.compose.ui.graphics.Color(0xFF166456))
-        if (status.isNotBlank()) Text(status, color = androidx.compose.ui.graphics.Color(0xFF166456), modifier = Modifier.semantics { contentDescription = status })
-        if (recordings.isEmpty()) Text("No saved takes yet.", color = androidx.compose.ui.graphics.Color.DarkGray)
+        if (recording != null) Text(stringResource(R.string.recording_active_duration, formatDuration((recordingElapsedTick - recordingStarted).coerceAtLeast(0))), fontWeight = FontWeight.Bold, color = androidx.compose.ui.graphics.Color(0xFF166456))
+        if (status.isNotBlank()) Text(status, color = androidx.compose.ui.graphics.Color(0xFF166456), modifier = Modifier.semantics { contentDescription = status; liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+        if (recordings.isEmpty()) Text(stringResource(R.string.recording_empty), color = androidx.compose.ui.graphics.Color.DarkGray)
         recordings.forEach { take ->
             val id = take.optString("id")
             val file = recordingFile(context, id)
@@ -509,8 +596,16 @@ internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(take.optString("title", "Practice take"), fontWeight = FontWeight.Bold)
                     Text("${formatDuration(take.optLong("durationMs"))} · ${formatBytes(take.optLong("sizeBytes"))} · ${take.optString("createdAt").take(10)}", fontSize = 12.sp)
+                    val linkedPattern = resolveSetlistEntry(songs, JSONObject().put("songId", take.optString("songId")).put("sectionId", take.optString("sectionId")).put("partId", take.optString("partId")).put("bar", take.optInt("bar", 0)))
+                    if (linkedPattern != null) {
+                        Text("${take.optString("songTitle")} · ${take.optString("sectionName")} · ${take.optString("partName")} · bar ${take.optInt("bar") + 1} · ${take.optInt("scoreBpm", 80)} BPM", fontWeight = FontWeight.SemiBold)
+                        Box(Modifier.horizontalScroll(rememberScrollState())) {
+                            RhythmStaff(linkedPattern, -1, take.optInt("bar"), Modifier.width((linkedPattern.steps * 34 + 16).coerceIn(320, 840).dp).height(130.dp))
+                        }
+                    }
+                    if (take.optString("practiceNote").isNotBlank()) Text(stringResource(R.string.recording_practice_note_value, take.optString("practiceNote")))
                     if (renameTakeId == id) {
-                        OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it.take(80) }, label = { Text("Take name") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = recording == null)
+                        OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it.take(80) }, label = { Text(stringResource(R.string.recording_take_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = recording == null)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
                                 val updated = JSONObject(take.toString()).put("title", renameDraft.trim().ifBlank { take.optString("title") }.take(80))
@@ -519,25 +614,33 @@ internal fun AndroidRecordingsScreen(store: DrumProgressStore, onExportRecording
                                         .onSuccess { recordings = withContext(Dispatchers.IO) { store.localRecordings() }; renameTakeId = ""; status = "Take renamed." }
                                         .onFailure { status = it.localizedMessage ?: "Could not rename take." }
                                 }
-                            }, enabled = renameDraft.isNotBlank() && recording == null) { Text("Save name") }
-                            Button(onClick = { renameTakeId = ""; renameDraft = "" }) { Text("Cancel") }
+                            }, enabled = renameDraft.isNotBlank() && recording == null) { Text(stringResource(R.string.recording_save_name)) }
+                            Button(onClick = { renameTakeId = ""; renameDraft = "" }) { Text(stringResource(R.string.recording_cancel)) }
                         }
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             stopPlayback()
                             if (file?.isFile == true) runCatching {
-                                player = MediaPlayer().apply { setDataSource(file.absolutePath); setOnCompletionListener { stopPlayback() }; prepare(); start() }
+                                player = MediaPlayer().apply {
+                                    setDataSource(file.absolutePath)
+                                    setOnCompletionListener { stopPlayback() }
+                                    prepare()
+                                    if (playbackSpeed != 1f) setPlaybackParams(android.media.PlaybackParams().setSpeed(playbackSpeed))
+                                    start()
+                                }
                                 playingId = id
                             }.onFailure { status = it.localizedMessage ?: "Could not play recording." }
                             else status = "This take’s audio file is missing. Restore it from a full local backup or remove its record."
-                        }, enabled = recording == null && file?.isFile == true) { Text(if (playingId == id) "Restart playback" else "Play take") }
-                        if (renameTakeId != id) Button(onClick = { renameTakeId = id; renameDraft = take.optString("title") }, enabled = recording == null) { Text("Rename") }
-                        Button(onClick = { onExportRecording(take) }, enabled = recording == null && file?.isFile == true) { Text("Export audio") }
+                        }, enabled = recording == null && file?.isFile == true) { Text(stringResource(if (playingId == id) R.string.recording_restart else R.string.recording_play)) }
+                        if (renameTakeId != id) Button(onClick = { renameTakeId = id; renameDraft = take.optString("title") }, enabled = recording == null) { Text(stringResource(R.string.recording_rename)) }
+                        Button(onClick = { playbackSpeed = if (playbackSpeed == 1f) 0.75f else 1f; player?.let { active -> runCatching { active.setPlaybackParams(android.media.PlaybackParams().setSpeed(playbackSpeed)) } } }, enabled = recording == null) { Text(stringResource(if (playbackSpeed == 1f) R.string.recording_slow else R.string.recording_normal)) }
+                        Button(onClick = { editScoreLink(take) }, enabled = recording == null) { Text(stringResource(if (linkTakeId == id) R.string.recording_edit_link else R.string.recording_link_note)) }
+                        Button(onClick = { onExportRecording(take) }, enabled = recording == null && file?.isFile == true) { Text(stringResource(R.string.recording_export_audio)) }
                         Button(onClick = {
                             stopPlayback(); file?.delete()
                             scope.launch { withContext(Dispatchers.IO) { store.deleteLocalRecording(id) }; recordings = withContext(Dispatchers.IO) { store.localRecordings() }; status = "Take deleted from this device." }
-                        }, enabled = recording == null) { Text("Delete") }
+                        }, enabled = recording == null) { Text(stringResource(R.string.recording_delete)) }
                     }
                 }
             }

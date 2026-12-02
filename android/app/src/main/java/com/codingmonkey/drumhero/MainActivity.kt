@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -191,7 +192,9 @@ private fun DrumHeroApp() {
     val context = LocalContext.current
     val content = remember { runCatching { loadPatterns(context) }.getOrNull() }
     val drumSounds = remember(context) { DrumSounds(context) }
-    val progressStore = remember(context) { DrumProgressStore(context) }
+    var learnerProfiles by remember(context) { mutableStateOf(ensureAndroidLocalLearnerProfiles(context)) }
+    var activeLearnerProfileId by remember(context) { mutableStateOf(activeAndroidLocalLearnerProfileId(context)) }
+    val progressStore = remember(context, activeLearnerProfileId) { DrumProgressStore(context, activeLearnerProfileId) }
     val midiInput = remember(context) { AndroidMidiInput(context) }
     val micInput = remember(context) { AndroidMicInput(context) }
     val scope = rememberCoroutineScope()
@@ -217,6 +220,9 @@ private fun DrumHeroApp() {
     var pendingArchiveReview by remember { mutableStateOf<AndroidArchiveReview?>(null) }
     var pendingLocalBackupReview by remember { mutableStateOf<AndroidLocalBackupReview?>(null) }
     var pendingRecordingExport by remember { mutableStateOf<JSONObject?>(null) }
+    var pendingSongImportReview by remember { mutableStateOf<JSONObject?>(null) }
+    var pendingSongExport by remember { mutableStateOf<JSONObject?>(null) }
+    var songExchangeMessage by remember { mutableStateOf("") }
     LaunchedEffect(progressStore) {
         val snapshot = withContext(Dispatchers.IO) { Triple(progressStore.completedLessons(), progressStore.recentSessions(), progressStore.preferredBpm()) }
         completed = snapshot.first
@@ -234,7 +240,7 @@ private fun DrumHeroApp() {
                     val output = context.contentResolver.openOutputStream(uri) ?: error("The selected file could not be opened for writing.")
                     output.bufferedWriter(Charsets.UTF_8).use { it.write(raw) }
                 }
-                "Learning archive exported. The file contains the Android progress supported here and preserves imported web/iOS ear-training and Trainer detail." 
+                "Learning archive exported. It includes this profile’s progress, songs, grooves, listening packs, and score-bar setlists, and preserves other imported web/iOS data." 
             } catch (error: Exception) { "Could not export the learning archive: ${error.localizedMessage ?: "file write failed"}" }
         }
     }
@@ -303,6 +309,66 @@ private fun DrumHeroApp() {
             } catch (error: Exception) { "Could not export recording: ${error.localizedMessage ?: "file write failed"}" }
         }
     }
+    val importSongMusicXml = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            songExchangeMessage = "Reviewing MusicXML score…"
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: error("The selected file could not be opened.")
+                    input.use(::readSongExchangeInput)
+                }
+                pendingSongImportReview = withContext(Dispatchers.IO) { importAndroidSongMusicXml(bytes.toString(Charsets.UTF_8)) }
+                songExchangeMessage = "MusicXML score is ready to review. Nothing has been saved yet."
+            } catch (error: Exception) {
+                pendingSongImportReview = null
+                songExchangeMessage = "Could not read the MusicXML score: ${error.localizedMessage ?: "unsupported file"}"
+            }
+        }
+    }
+    val importSongMidi = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            songExchangeMessage = "Reviewing MIDI arrangement…"
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: error("The selected file could not be opened.")
+                    input.use(::readSongExchangeInput)
+                }
+                pendingSongImportReview = withContext(Dispatchers.IO) { importAndroidSongMidi(bytes) }
+                songExchangeMessage = "MIDI arrangement is ready to review. Nothing has been saved yet."
+            } catch (error: Exception) {
+                pendingSongImportReview = null
+                songExchangeMessage = "Could not read the MIDI arrangement: ${error.localizedMessage ?: "unsupported file"}"
+            }
+        }
+    }
+    val exportSongMusicXml = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.recordare.musicxml+xml")) { uri ->
+        val song = pendingSongExport
+        pendingSongExport = null
+        if (uri != null && song != null) scope.launch {
+            songExchangeMessage = try {
+                val xml = withContext(Dispatchers.IO) { exportAndroidSongMusicXml(song) }
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("The selected file could not be opened for writing.")
+                    output.bufferedWriter(Charsets.UTF_8).use { it.write(xml) }
+                }
+                "Exported ${song.optString("title")} as MusicXML."
+            } catch (error: Exception) { "Could not export MusicXML: ${error.localizedMessage ?: "write failed"}" }
+        }
+    }
+    val exportSongMidi = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/midi")) { uri ->
+        val song = pendingSongExport
+        pendingSongExport = null
+        if (uri != null && song != null) scope.launch {
+            songExchangeMessage = try {
+                val midi = withContext(Dispatchers.IO) { exportAndroidSongMidi(song) }
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("The selected file could not be opened for writing.")
+                    output.use { it.write(midi) }
+                }
+                "Exported ${song.optString("title")} as Standard MIDI."
+            } catch (error: Exception) { "Could not export MIDI: ${error.localizedMessage ?: "write failed"}" }
+        }
+    }
     val reminderPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             practiceReminder = practiceReminder.copy(enabled = true)
@@ -324,7 +390,7 @@ private fun DrumHeroApp() {
                 trainerRoundCount = withContext(Dispatchers.IO) { progressStore.trainerRoundCount() }
                 personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
                 customGroovePatterns = importedCustomGroovePatterns(withContext(Dispatchers.IO) { progressStore.customGrooves() })
-                archiveMessage = "Merged ${review.completedLessons.size} lesson records and ${review.sessions.size} practice sessions. ${review.passthrough.optJSONArray("personalSongs")?.length() ?: 0} song charts are available in Songs. Preserved ${review.preservedEarResults} ear-training results, ${review.preservedTrainerRounds} Trainer rounds, and ${review.preservedSightAttempts} sight-reading attempts for later export.${if (review.ignoredLessons + review.ignoredSessions > 0) " Skipped ${review.ignoredLessons + review.ignoredSessions} records for content this app version does not know." else ""}"
+                archiveMessage = "Merged ${review.completedLessons.size} lesson records and ${review.sessions.size} practice sessions. ${review.passthrough.optJSONArray("personalSongs")?.length() ?: 0} song charts are available in Songs. Preserved ${review.preservedEarResults} ear-training results, ${review.passthrough.optJSONArray("earTrainingPacks")?.length() ?: 0} listening packs, ${review.passthrough.optJSONArray("setlists")?.length() ?: 0} setlists, ${review.preservedTrainerRounds} Trainer rounds, and ${review.preservedSightAttempts} sight-reading attempts for later export.${if (review.ignoredLessons + review.ignoredSessions > 0) " Skipped ${review.ignoredLessons + review.ignoredSessions} records for content this app version does not know." else ""}"
                 pendingArchiveReview = null
             } catch (error: Exception) {
                 archiveMessage = "Could not merge the learning archive: ${error.localizedMessage ?: "merge failed"}"
@@ -386,7 +452,8 @@ private fun DrumHeroApp() {
             micInput.stop()
         }
     }
-    DisposableEffect(drumSounds, progressStore, midiInput, micInput) { onDispose { midiInput.close(); micInput.close(); drumSounds.release(); progressStore.close() } }
+    DisposableEffect(drumSounds, midiInput, micInput) { onDispose { midiInput.close(); micInput.close(); drumSounds.release() } }
+    DisposableEffect(progressStore) { onDispose { progressStore.close() } }
 
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = Teal, secondary = Color(0xFFE77655), background = Paper, surface = Color.White)) {
         Scaffold(
@@ -409,6 +476,22 @@ private fun DrumHeroApp() {
                         songs = personalSongs,
                         onOpenProgress = { tab = 5 },
                         onPracticeBar = { pattern -> requestedSongPattern = pattern; requestedTrainerBpm = pattern.bpm; requestedTrainerRepetitions = 4; requestedPatternRequestId += 1; tab = 3 },
+                        pendingImport = pendingSongImportReview,
+                        exchangeMessage = songExchangeMessage,
+                        onImportMusicXml = { importSongMusicXml.launch(arrayOf("application/vnd.recordare.musicxml+xml", "application/vnd.recordare.musicxml", "application/xml", "text/xml", "application/octet-stream")) },
+                        onImportMidi = { importSongMidi.launch(arrayOf("audio/midi", "audio/x-midi", "audio/mid", "application/x-midi", "application/octet-stream")) },
+                        onExportSong = { song, format ->
+                            pendingSongExport = JSONObject(song.toString())
+                            val safeName = song.optString("title", "drum-hero-song").replace(Regex("[^A-Za-z0-9 _-]"), " ").trim().take(80).ifBlank { "drum-hero-song" }
+                            if (format == "midi") exportSongMidi.launch("$safeName.mid") else exportSongMusicXml.launch("$safeName.musicxml")
+                        },
+                        onSaveImportedSong = { song ->
+                            withContext(Dispatchers.IO) { progressStore.savePersonalSong(song) }
+                            personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
+                            pendingSongImportReview = null
+                            songExchangeMessage = "Imported ${song.optString("title")} into this learner profile."
+                        },
+                        onCancelSongImport = { pendingSongImportReview = null; songExchangeMessage = "Song import cancelled. No chart was saved." },
                         onSaveSong = { song ->
                             withContext(Dispatchers.IO) { progressStore.savePersonalSong(song) }
                             personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
@@ -460,7 +543,7 @@ private fun DrumHeroApp() {
                                 requestedPatternRequestId += 1; tab = 3
                             },
                         )
-                        "recordings" -> AndroidRecordingsScreen(progressStore, { recording ->
+                        "recordings" -> AndroidRecordingsScreen(personalSongs, progressStore, { recording ->
                             pendingRecordingExport = JSONObject(recording.toString())
                             exportRecording.launch("${recording.optString("title", "drum-hero-take")}.m4a")
                         }) { moreTool = "" }
@@ -469,6 +552,8 @@ private fun DrumHeroApp() {
                     5 -> ProgressScreen(completed.size, recentSessions, trainerRoundCount, archiveMessage, pendingArchiveReview, pendingLocalBackupReview, practiceReminder,
                         preferredBpm = preferredBpm,
                         progressStore = progressStore,
+                        learnerProfiles = learnerProfiles,
+                        activeLearnerProfileId = activeLearnerProfileId,
                         lessonIds = content?.first?.map { it.optString("id") }?.filter(String::isNotBlank)?.toSet().orEmpty(),
                         patternIds = content?.second?.map { it.id }?.toSet().orEmpty() + customGroovePatterns.map { it.id } + portableSongPatternIds(JSONArray(personalSongs)),
                         onCloudMerged = {
@@ -478,6 +563,33 @@ private fun DrumHeroApp() {
                             trainerRoundCount = withContext(Dispatchers.IO) { progressStore.trainerRoundCount() }
                             personalSongs = withContext(Dispatchers.IO) { progressStore.personalSongs() }
                             customGroovePatterns = importedCustomGroovePatterns(withContext(Dispatchers.IO) { progressStore.customGrooves() })
+                        },
+                        onSelectLearnerProfile = { id ->
+                            if (id != activeLearnerProfileId) {
+                                selectAndroidLocalLearnerProfile(context, id)
+                                activeLearnerProfileId = id
+                                activeSetlist = null; activeSetlistIndex = 0; pendingSetlistCompletion = false; expectedSetlistPatternId = ""
+                                requestedSongPattern = null
+                                pendingArchiveReview = null
+                                pendingLocalBackupReview?.let { review -> scope.launch(Dispatchers.IO) { discardAndroidLocalBackup(review) } }
+                                pendingLocalBackupReview = null
+                                pendingSongImportReview = null
+                                songExchangeMessage = ""
+                                archiveMessage = "Switched learner profile. Local progress and personal content are separate."
+                            }
+                        },
+                        onCreateLearnerProfile = { profile ->
+                            learnerProfiles = ensureAndroidLocalLearnerProfiles(context)
+                            selectAndroidLocalLearnerProfile(context, profile.id)
+                            activeLearnerProfileId = profile.id
+                            activeSetlist = null; activeSetlistIndex = 0; pendingSetlistCompletion = false; expectedSetlistPatternId = ""
+                            requestedSongPattern = null
+                            pendingArchiveReview = null
+                            pendingLocalBackupReview?.let { review -> scope.launch(Dispatchers.IO) { discardAndroidLocalBackup(review) } }
+                            pendingLocalBackupReview = null
+                            pendingSongImportReview = null
+                            songExchangeMessage = ""
+                            archiveMessage = "Created and switched to ${profile.name}."
                         },
                         onExport = { exportArchive.launch("drum-hero-learning-archive-${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())}.json") },
                         onImport = { importArchive.launch(arrayOf("application/json", "text/json")) },
@@ -609,11 +721,20 @@ private fun SongLibraryScreen(
     songs: List<JSONObject>,
     onOpenProgress: () -> Unit,
     onPracticeBar: (DrumPattern) -> Unit,
+    pendingImport: JSONObject?,
+    exchangeMessage: String,
+    onImportMusicXml: () -> Unit,
+    onImportMidi: () -> Unit,
+    onExportSong: (JSONObject, String) -> Unit,
+    onSaveImportedSong: suspend (JSONObject) -> Unit,
+    onCancelSongImport: () -> Unit,
     onSaveSong: suspend (JSONObject) -> Unit,
     onDeleteSong: suspend (String) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var editingSong by remember { mutableStateOf<JSONObject?>(null) }
+    var importSaveMessage by remember { mutableStateOf("") }
     val filtered = remember(songs, query) {
         songs.filter { song ->
             val searchable = "${song.optString("title")} ${song.optString("artist")} ${song.optString("tags")}".lowercase(Locale.ROOT)
@@ -626,7 +747,49 @@ private fun SongLibraryScreen(
             Text("Create or edit personal charts on this device. Read the notation, then send a bar to Trainer for a focused repetition.", color = Color.DarkGray)
             Text("Trainer scoring uses five core drum voices. Other imported voices are mapped to the closest available pad for practice; the original chart remains unchanged.", fontSize = 12.sp, color = Teal)
             OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Search songs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { editingSong = newAndroidSong() }) { Text("Create a song") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onImportMusicXml) { Text(stringResource(R.string.song_import_musicxml)) }
+                Button(onClick = onImportMidi) { Text(stringResource(R.string.song_import_midi)) }
+                Button(onClick = { editingSong = newAndroidSong() }) { Text(stringResource(R.string.song_create)) }
+            }
+            if (exchangeMessage.isNotBlank()) Text(exchangeMessage, color = Teal, modifier = Modifier.semantics { contentDescription = exchangeMessage; liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+            if (importSaveMessage.isNotBlank()) Text(importSaveMessage, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { contentDescription = importSaveMessage; liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+            pendingImport?.let { imported ->
+                val sections = imported.optJSONArray("sections") ?: JSONArray()
+                val sectionCount = sections.length()
+                val partCount = (0 until sections.length()).sumOf { index -> sections.optJSONObject(index)?.optJSONArray("parts")?.length() ?: 0 }
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.song_review_import), fontWeight = FontWeight.Bold)
+                        Text(imported.optString("title", "Imported score"), style = MaterialTheme.typography.titleMedium)
+                        Text("$sectionCount sections · $partCount score parts · ${imported.optString("meter", "4/4")} · ${imported.optInt("bpm", 80)} BPM")
+                        Text(imported.optString("notes"), fontSize = 12.sp, color = Color.DarkGray)
+                        val firstSection = sections.optJSONObject(0)
+                        val previewParts = firstSection?.optJSONArray("parts")
+                        if (firstSection != null && previewParts != null && previewParts.length() > 0) {
+                            Text(stringResource(R.string.song_import_notation_preview), fontWeight = FontWeight.SemiBold)
+                            for (partIndex in 0 until previewParts.length()) {
+                                val part = previewParts.optJSONObject(partIndex) ?: continue
+                                val score = portableSongBarPattern(imported, firstSection, part, 0) ?: continue
+                                Text(part.optString("name", "Part"), fontSize = 12.sp, color = Color.DarkGray)
+                                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                                    RhythmStaff(score, -1, 0, Modifier.width((score.steps * 34 + 16).coerceIn(320, 840).dp).height(130.dp))
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                scope.launch {
+                                    importSaveMessage = ""
+                                    runCatching { onSaveImportedSong(JSONObject(imported.toString())) }
+                                        .onFailure { importSaveMessage = it.localizedMessage ?: "Could not save the imported score." }
+                                }
+                            }) { Text(stringResource(R.string.song_add_import)) }
+                            Button(onClick = onCancelSongImport) { Text(stringResource(R.string.song_cancel_import)) }
+                        }
+                    }
+                }
+            }
         }
         if (filtered.isEmpty()) {
             item {
@@ -648,7 +811,11 @@ private fun SongLibraryScreen(
                     Text(song.optString("title", "Untitled song"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(listOf(song.optString("artist"), "${song.optInt("bpm", 80)} BPM", song.optString("meter", "4/4"), song.optString("difficulty", "Beginner")).filter(String::isNotBlank).joinToString(" · "), color = Teal)
                     Button(onClick = { editingSong = JSONObject(song.toString()) }) { Text("Edit arrangement") }
-                    Button(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide score" else "Read score") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onExportSong(song, "musicxml") }) { Text(stringResource(R.string.song_export_musicxml)) }
+                        Button(onClick = { onExportSong(song, "midi") }) { Text(stringResource(R.string.song_export_midi)) }
+                    }
+                    Button(onClick = { expanded = !expanded }) { Text(stringResource(if (expanded) R.string.song_hide_score else R.string.song_read_score)) }
                     if (expanded) {
                         val sections = song.optJSONArray("sections") ?: JSONArray()
                         for (sectionIndex in 0 until sections.length()) {
@@ -661,12 +828,13 @@ private fun SongLibraryScreen(
                                 Text("${part.optString("name", "Part")} · ${part.optInt("bpm", section.optInt("bpm", song.optInt("bpm", 80)))} BPM · $bars ${if (bars == 1) "bar" else "bars"}", fontWeight = FontWeight.Medium)
                                 for (bar in 0 until bars) {
                                     val score = portableSongBarPattern(song, section, part, bar) ?: continue
+                                    val practiceBarLabel = stringResource(R.string.song_practice_bar, bar + 1)
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                                             RhythmStaff(score, -1, bar, Modifier.width((score.steps * 42 + 12).dp).height(150.dp))
                                         }
-                                        Button(onClick = { onPracticeBar(score) }, modifier = Modifier.semantics { contentDescription = "Practice ${score.name} from notation" }) {
-                                            Text("Practice bar ${bar + 1}")
+                                        Button(onClick = { onPracticeBar(score) }, modifier = Modifier.semantics { contentDescription = "$practiceBarLabel · ${score.name}" }) {
+                                            Text(practiceBarLabel)
                                         }
                                     }
                                 }
@@ -715,10 +883,13 @@ private fun PracticeScreen(patterns: List<DrumPattern>, recentScores: List<Andro
     var patternIndex by remember { mutableIntStateOf(0) }
     val pattern = patterns.getOrNull(patternIndex)
     var patternQuery by remember { mutableStateOf("") }
+    val favoriteKey = androidTrainerFavoritesKey(progressStore.profileId)
     val favoritePreferences = remember(context) { context.getSharedPreferences("trainer_pattern_preferences", Context.MODE_PRIVATE) }
-    var favoriteIds by remember(favoritePreferences) {
+    var favoriteIds by remember(favoritePreferences, favoriteKey) {
         mutableStateOf(runCatching {
-            val saved = JSONArray(favoritePreferences.getString("favorites", "[]") ?: "[]")
+            val stored = favoritePreferences.getString(favoriteKey, null)
+                ?: if (progressStore.profileId == "default") favoritePreferences.getString("favorites", "[]") else "[]"
+            val saved = JSONArray(stored ?: "[]")
             (0 until saved.length()).mapNotNull { saved.optString(it).takeIf(String::isNotBlank) }.toSet()
         }.getOrDefault(emptySet()))
     }
@@ -733,7 +904,7 @@ private fun PracticeScreen(patterns: List<DrumPattern>, recentScores: List<Andro
         val next = if (id in favoriteIds) favoriteIds - id else favoriteIds + id
         favoriteIds = next
         val encoded = JSONArray().apply { next.sorted().forEach(::put) }
-        favoritePreferences.edit().putString("favorites", encoded.toString()).apply()
+        favoritePreferences.edit().putString(favoriteKey, encoded.toString()).apply()
     }
     var focusVoice by remember { mutableStateOf("") }
     val practicePattern = remember(pattern, focusVoice) { pattern?.let { selected -> if (focusVoice.isBlank()) selected else selected.copy(name = "${selected.name} · ${VoiceNames[focusVoice] ?: focusVoice}", hits = selected.hits.filter { it.voice == focusVoice }) } }
@@ -1128,9 +1299,13 @@ private fun ProgressScreen(
     reminder: LocalPracticeReminder,
     preferredBpm: Int,
     progressStore: DrumProgressStore,
+    learnerProfiles: List<AndroidLocalLearnerProfile>,
+    activeLearnerProfileId: String,
     lessonIds: Set<String>,
     patternIds: Set<String>,
     onCloudMerged: suspend () -> Unit,
+    onSelectLearnerProfile: (String) -> Unit,
+    onCreateLearnerProfile: (AndroidLocalLearnerProfile) -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
     onConfirmImport: () -> Unit,
@@ -1146,6 +1321,7 @@ private fun ProgressScreen(
     val reminderTime = formatPracticeReminderTime(context, reminder.hour, reminder.minute)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Progress", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        AndroidLearnerProfileControls(learnerProfiles, activeLearnerProfileId, onSelectLearnerProfile, onCreateLearnerProfile)
         Text("$completed lessons completed · ${recent.size} recent practice rounds")
         Text("Trainer history · $trainerRoundCount saved score summaries, included in learning archive export.", fontSize = 12.sp, color = Teal)
         Text("Your progress is stored in a local database on this device.", fontSize = 12.sp, color = Color.DarkGray)
@@ -1186,7 +1362,7 @@ private fun ProgressScreen(
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Review imported archive", fontWeight = FontWeight.Bold)
                     Text("${review.completedLessons.size} lesson records · ${review.sessions.size} practice rounds · ${review.bestScores.size} best scores · preferred tempo ${review.preferredBpm} BPM")
-                    Text("${review.preservedEarResults} ear-training results, ${review.preservedTrainerRounds} Trainer rounds, and ${review.preservedSightAttempts} sight-reading attempts will be retained for later export. ${review.passthrough.optJSONArray("personalSongs")?.length() ?: 0} songs and ${review.passthrough.optJSONArray("customGrooves")?.length() ?: 0} grooves will also be preserved.")
+                    Text("${review.preservedEarResults} ear-training results, ${review.passthrough.optJSONArray("earTrainingPacks")?.length() ?: 0} listening packs, ${review.passthrough.optJSONArray("setlists")?.length() ?: 0} setlists, ${review.preservedTrainerRounds} Trainer rounds, and ${review.preservedSightAttempts} sight-reading attempts will be retained for later export. ${review.passthrough.optJSONArray("personalSongs")?.length() ?: 0} songs and ${review.passthrough.optJSONArray("customGrooves")?.length() ?: 0} grooves will also be preserved.")
                     if (review.ignoredLessons + review.ignoredSessions > 0) Text("${review.ignoredLessons + review.ignoredSessions} lesson or practice records use IDs this Android content version does not recognize and will be skipped.")
                     Text("Supported progress merges into this device. Review the fields above before continuing.", fontSize = 12.sp, color = Color.DarkGray)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -22,7 +22,7 @@ export const DEFAULT_SIGHT_SETTINGS: SightSettings = { level: 'Beginner', bpm: 8
 export type SightExercise = { version: 1 | 2 | 3 | 4 | 5 | 6; seed: number; settings: SightSettings; subdivision: 4 | 8 | 12 | 16 | 48; beatSubdivisions?: Array<8 | 12 | 16>; beatsPerBar: number; stepsPerBar: number; barMeters?: SightMeter[]; hits: PatternHit[]; sourceLabel?: string };
 export type SightPhase = 'setup' | 'preview' | 'count-in' | 'playing' | 'results';
 export type SightInput = 'keyboard' | 'touch' | 'midi' | 'audio-voices';
-export type SightHit = { instrument: Instrument; atMs: number; midiArticulation?: MidiArticulation; velocity?: number; sticking?: 'R' | 'L' };
+export type SightHit = { instrument: TrainerVoice; atMs: number; midiArticulation?: MidiArticulation; velocity?: number; sticking?: 'R' | 'L' };
 export type SightFluency = Partial<Record<'quarters' | 'eighths' | 'sixteenths' | 'triplets' | 'syncopation' | 'rests', number>>;
 export type SightContextError = { context: 'after-rest' | 'barline-entry' | 'group-entry' | 'offbeat' | 'voice-change'; count: number };
 export type SightAttempt = { id: string; playedAt: string; version: 1 | 2 | 3 | 4 | 5 | 6; seed: number; settings: SightSettings; source: SightInput; inputProfile: string; classification: 'reading' | 'practice' | 'assisted'; targetPlayback?: boolean; score: number; accuracy: number; dynamicAccuracy?: number | null; rudimentAccuracy?: number | null; contextErrors?: SightContextError[]; meanOffsetMs: number | null; timingSpreadMs?: number | null; pulseRecovery?: number | null; confidence?: number | null; inputCalibrated?: boolean; inputCalibrationSpreadMs?: number | null; inputCalibrationAt?: string | null; inputTimingCorrectionMs?: number; earlyHits?: number; lateHits?: number; fingerprint?: string; misses: number; extras: number; fluency?: SightFluency; voiceScores?: Partial<Record<Instrument, number>>; sourceLabel?: string; previewSeconds?: 0 | 5 | 10; countInBars?: 0 | 1 | 2; assignmentTitle?: string; assignmentDueDate?: string; assignmentMinimumAccuracy?: number };
@@ -357,7 +357,7 @@ export function generateSightExercise(settings: SightSettings, seed: number, pre
         const pattern = config.rudimentFocus === 'double-stroke' ? [0, 1, 4, 5] : sticking.map((_, index) => Math.floor(index * stepsPerBar / sticking.length));
         pattern.forEach((offset, index) => {
           const articulation: PatternHit['articulation'] = config.rudimentFocus === 'flam' || config.rudimentFocus === 'flam-accent' && index % 2 === 0 ? 'flam' : config.rudimentFocus === 'drag' || config.rudimentFocus === 'ratamacue' && index === 0 ? 'drag' : config.rudimentFocus === 'buzz-roll' ? 'buzz' : undefined;
-          const accent = ['six-stroke-roll','paradiddle-diddle','ratamacue'].includes(config.rudimentFocus) && (index === 0 || index === 3) || config.rudimentFocus === 'flam-accent' && index % 2 === 0;
+          const accent = ['six-stroke-roll','paradiddle-diddle','ratamacue'].includes(config.rudimentFocus ?? '') && (index === 0 || index === 3) || config.rudimentFocus === 'flam-accent' && index % 2 === 0;
           hits.push({ step: start + Math.min(stepsPerBar - 1, offset), instrument: 'snare', sticking: sticking[index % sticking.length], accent, ...(articulation ? { articulation } : {}) });
         });
       } else if (['half-time', 'funk', 'latin'].includes(config.style)) {
@@ -534,7 +534,7 @@ export function describeSightExercise(exercise: SightExercise): string {
       const events: string[] = [];
       const beats = sightMeterBeats(meters[bar]);
       for (let beat = 0; beat < beats; beat++) {
-        const grid = exercise.beatSubdivisions[Math.round(beatStarts[bar] + beat)] ?? 8;
+        const grid = exercise.beatSubdivisions?.[Math.round(beatStarts[bar] + beat)] ?? 8;
         const slots = grid / 4, spacing = 48 / grid;
         for (let slot = 0; slot < slots; slot++) {
           const step = barStarts[bar] + beat * 12 + slot * spacing;
@@ -760,7 +760,7 @@ export function createSightErrorDrill(exercise: SightExercise, rated: RatedHit[]
     if (recurrent) focus = recurrent.name;
   }
   const voiceCounts = new Map<Instrument, number>();
-  for (const error of errors) voiceCounts.set(error.instrument, (voiceCounts.get(error.instrument) ?? 0) + 1);
+  for (const error of errors) if (isSightVoice(error.instrument)) voiceCounts.set(error.instrument, (voiceCounts.get(error.instrument) ?? 0) + 1);
   const voice = [...voiceCounts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'mixed';
   const contextCounts = new Map<SightContextError['context'], number>();
   for (const row of analyzeSightContextErrors(exercise, rated)) contextCounts.set(row.context, row.count);

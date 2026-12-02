@@ -1,6 +1,6 @@
 import { createDrumAudio, type DrumAudio } from './audio';
 import { assessmentPattern, assessmentProbeVariant, scoreAssessment, type AssessmentAdaptation, type AssessmentAttempt, type AssessmentHit, type AssessmentProbe } from './assessment';
-import type { Instrument } from './types';
+import type { TrainerVoice } from './types';
 export type AssessmentPhase = 'idle' | 'loading' | 'demonstration' | 'count-in' | 'playing' | 'paused';
 /** Owns only transient audio and input. Persistence belongs to the assessment, never normal practice. */
 export class AssessmentPlayer {
@@ -26,7 +26,7 @@ export class AssessmentPlayer {
     audio.setClickSound('woodblock'); return { audio, generation };
   }
   async check() { const ready=await this.prepare(); if (ready) this.set('idle'); }
-  hit(instrument: Instrument, at = performance.now(), velocity?: number) {
+  hit(instrument: TrainerVoice, at = performance.now(), velocity?: number) {
     const round = this.capture;
     if (round && at >= round.start-100 && at <= round.end+100 && round.hits.length < 10000) round.hits.push({ instrument, atMs: at-round.start-round.correction, velocity });
     if (!round && this.phase === 'idle') this.audio?.hit(instrument, false, velocity);

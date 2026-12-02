@@ -79,6 +79,9 @@ export type RatedHit = {
   velocityTarget?: number;
   accentTarget?: boolean;
   articulation?: "flam" | "drag" | "buzz";
+  /** Source note engraving retained for portable Trainer history. */
+  tuplet?: { actualNotes: number; normalNotes: number };
+  grace?: true;
   /** Tempo-aware grace-note spacing target for flam and drag strokes. */
   articulationSpacingMs?: number;
   /** Marks a deliberate return to the groove after the final fill. */

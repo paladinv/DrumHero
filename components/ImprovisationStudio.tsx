@@ -11,7 +11,7 @@ import { createPracticeBass, type PracticeBass } from '@/lib/practice-accompanim
 import { DEFAULT_IMPROVISATION_SETTINGS, IMPROVISATION_KEY, IMPROVISATION_METERS, IMPROVISATION_PROMPTS, IMPROVISATION_STYLES, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_PATH, PROMPT_LABELS, ImprovisationTransport, improvisationAudioEvents, normalizeImprovisationSettings, parseImprovisationHistory, parseImprovisationTakes, parseImprovisationWorkspace, summarizeImprovisation, adaptiveTempoBpm, improvisationPosition, isSwing, phraseDuration, improvisationPhraseSettings, playerPhraseStart, completedPlayerPhrases, phraseSourceIndex, promptForPhrase, repeatPhraseSettings, learningStepSettings, demonstrationPhrase, barCountIn, meterParts, stepDuration, type ImprovisationHit, type ImprovisationInput, type ImprovisationPosition, type ImprovisationSettings, type ImprovisationSummary, type ImprovisationPrompt, type ImprovisationTake, type ImprovisationWorkspace } from '@/lib/improvisation';
 import { learnerStorageKey } from '@/lib/learner-profiles';
 import { getTrainerDeviceProfile, midiNoteFromMessage, midiVelocityFromMessage, normalizeMidiPadVelocity, parseTrainerState, trainerStorageKey } from '@/lib/trainer';
-import type { Instrument, MidiArticulation } from '@/lib/types';
+import { trainerVoiceToKitInstrument, type Instrument, type MidiArticulation, type TrainerVoice } from '@/lib/types';
 import { useProgress } from './ProgressProvider';
 import { useLocalization } from './LocalizationProvider';
 import styles from './ImprovisationStudio.module.css';
@@ -48,7 +48,7 @@ const IMPROVISATION_TOUCH_DYNAMICS_KEY = 'drum-hero:improvisation-touch-dynamics
 type TouchPressureRange = { soft: number; hard: number };
 type TouchPressureCalibration = { phase: 'soft' | 'hard'; soft?: number };
 type CalibrationRun = { targets: number[]; used: Set<number>; offsets: number[]; source: ImprovisationInput; deviceId?: string };
-type MidiDynamicsRun = { deviceId: string; pads: Array<{ note: number; instrument: Instrument }>; index: number; phase: 'soft' | 'hard'; softVelocity?: number; ranges: Record<number, { soft: number; hard: number }> };
+type MidiDynamicsRun = { deviceId: string; pads: Array<{ note: number; instrument: TrainerVoice }>; index: number; phase: 'soft' | 'hard'; softVelocity?: number; ranges: Record<number, { soft: number; hard: number }> };
 const idlePosition: ImprovisationPosition = { phase: 'idle', elapsedMs: 0, phrase: 0, bar: 1, beat: 1, prompt: 'free', warning: false, activePlayer: null };
 
 export function ImprovisationStudio() {
@@ -62,9 +62,9 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const router = useRouter();
   const [settings, setSettings] = useState<ImprovisationSettings>(DEFAULT_IMPROVISATION_SETTINGS);
   const [focused, setFocused] = useState(false), [checking, setChecking] = useState(false), [checkLoading, setCheckLoading] = useState(false);
-  const [checkHit, setCheckHit] = useState<{ instrument: Instrument; velocity?: number; latency: number; articulation?: MidiArticulation } | null>(null);
+  const [checkHit, setCheckHit] = useState<{ instrument: TrainerVoice; velocity?: number; latency: number; articulation?: MidiArticulation } | null>(null);
   const [calibration, setCalibration] = useState<{ active: boolean; count: number; result?: string } | null>(null);
-  const [midiDynamicsCalibration, setMidiDynamicsCalibration] = useState<{ active: boolean; index: number; total: number; phase: 'soft' | 'hard'; note: number; instrument: Instrument; result?: string } | null>(null);
+  const [midiDynamicsCalibration, setMidiDynamicsCalibration] = useState<{ active: boolean; index: number; total: number; phase: 'soft' | 'hard'; note: number; instrument: TrainerVoice; result?: string } | null>(null);
   const [assignment, setAssignment] = useState<{ id: string; stepId: string } | null>(null);
   const roundAssignment = useRef<{ id: string; stepId: string } | null>(null);
   const [input, setInput] = useState<ImprovisationInput>('keyboard');
@@ -283,7 +283,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const resultId = result?.id;
   useEffect(() => { if (resultId) resultHeading.current?.focus(); }, [resultId]);
 
-  const receiveHit = useCallback((instrument: Instrument, source: ImprovisationInput, deviceId?: string, velocity?: number, timestamp = performance.now(), articulation?: MidiArticulation, midiNote?: number) => {
+  const receiveHit = useCallback((instrument: TrainerVoice, source: ImprovisationInput, deviceId?: string, velocity?: number, timestamp = performance.now(), articulation?: MidiArticulation, midiNote?: number) => {
     const clock = transport.current;
     if (source !== input || (!clock && !checking && !calibrationRun.current && !midiDynamicsRun.current)) return;
     let latency = 0, map = '', profile: ReturnType<typeof getTrainerDeviceProfile> | null = null;
@@ -340,7 +340,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       }
       return;
     }
-    if (checking) { setCheckHit({ instrument, velocity, latency, articulation }); audio.current?.hit(improvisationSoundInstrument({ instrument, articulation }), false, velocity); return; }
+    if (checking) { setCheckHit({ instrument, velocity, latency, articulation }); audio.current?.hit(trainerVoiceToKitInstrument(improvisationSoundInstrument({ instrument, articulation })), false, velocity); return; }
     if (!clock) return;
     const player = clock.position(timestamp - latency).activePlayer;
     if (remotePlayer !== null && (clock.settings.mode === 'duet' || clock.settings.mode === 'ensemble') && player !== remotePlayer) return;
@@ -356,7 +356,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     const recorded = articulation ? { ...captured, articulation } : captured;
     hits.current.push(recorded); setHitCount(hits.current.length); setLiveHits(previous => [...previous, recorded].slice(-384));
     if (remotePlayer !== null && player === remotePlayer) remoteDuet.current?.sendHit({ ...recorded, player: remotePlayer });
-    audio.current?.hit(improvisationSoundInstrument(recorded), false, hitVelocity);
+    audio.current?.hit(trainerVoiceToKitInstrument(improvisationSoundInstrument(recorded)), false, hitVelocity);
   }, [input, selectedDevice, selectedDuetDevice, ensembleMidiDevices, profileId, silence, t, checking, settings, remotePlayer, touchDynamicsEnabled, touchPressureRange, completeCalibration, completeMidiDynamicsCalibration]);
   const handleTouchStrike = (instrument: Instrument, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
@@ -417,7 +417,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
           device.onmidimessage = device.state !== 'connected' ? null : event => {
             if (!event.data) return;
             const note = midiNoteFromMessage(event.data); if (note === null) return;
-            let instrument: Instrument | null = null, articulation: MidiArticulation | null = null;
+            let instrument: TrainerVoice | null = null, articulation: MidiArticulation | null = null;
             try { const profile = getTrainerDeviceProfile(parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))), `midi:${device.id}`); instrument = profile.midiMap[note] ?? null; articulation = profile.midiArticulations[note] ?? null; } catch { return; }
             if (!instrument) warnUnmapped.current(device.id, note);
       if (instrument) receiveHitRef.current(instrument, 'midi', device.id, midiVelocityFromMessage(event.data) ?? undefined, event.timeStamp || performance.now(), articulation ?? undefined, note);
@@ -696,7 +696,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       setMessage(t('Strike {voice} softly · MIDI note {note}.', { voice: t(first.instrument), note: first.note }));
     } catch { setMessage(t('Could not read the selected kit mapping. Open Trainer and save the MIDI map again.')); }
   };
-    const receivePeerHit = (hit: { instrument: Instrument; atMs: number; player: RemotePlayer; velocity?: number; articulation?: MidiArticulation }, roomId: string) => {
+    const receivePeerHit = (hit: { instrument: TrainerVoice; atMs: number; player: RemotePlayer; velocity?: number; articulation?: MidiArticulation }, roomId: string) => {
     const clock = transport.current;
     if (!clock || remotePlayer === null || hit.player === remotePlayer || hits.current.length >= 100000) return false;
     const elapsed = clock.position(performance.now()).elapsedMs;
@@ -707,8 +707,8 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     hits.current.push(recorded); setHitCount(hits.current.length); setLiveHits(previous => [...previous, recorded].slice(-384));
     inputContexts.current.add(contextFingerprint(input, `remote:${roomId}`, 0, 'live-duet'));
     const delay = hit.atMs - elapsed;
-    if (delay < -150) audio.current?.hit(improvisationSoundInstrument(recorded), false, hit.velocity);
-    else audio.current?.scheduleHit(improvisationSoundInstrument(recorded), performance.now() + Math.max(0, delay), false, hit.velocity);
+    if (delay < -150) audio.current?.hit(trainerVoiceToKitInstrument(improvisationSoundInstrument(recorded)), false, hit.velocity);
+    else audio.current?.scheduleHit(trainerVoiceToKitInstrument(improvisationSoundInstrument(recorded)), performance.now() + Math.max(0, delay), false, hit.velocity);
     return delay < -150;
   };
   return <div className={`${styles.studio} ${focused ? styles.focused : ''}`}>

@@ -127,6 +127,10 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
   const [error, setError] = useState("");
   const [sourceName, setSourceName] = useState("");
   const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [recordingCredit, setRecordingCredit] = useState("");
+  const [rightsDetails, setRightsDetails] = useState("");
+  const [rightsUrl, setRightsUrl] = useState("");
+  const [rightsConfirmed, setRightsConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [estimate, setEstimate] = useState<ClipEstimate | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -172,7 +176,7 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
 
   const readAudio = async (file?: File) => {
     if (!file) return;
-    setCandidate(null); setError(""); setSourceName(""); setSourceFile(file); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
+    setCandidate(null); setError(""); setSourceName(""); setSourceFile(file); setRecordingCredit(""); setRightsDetails(""); setRightsUrl(""); setRightsConfirmed(false); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
     if (file.size > 24 * 1024 * 1024) { setError("Choose an audio clip smaller than 24 MB."); return; }
     if (!file.type.startsWith("audio/") && !/\.(wav|mp3|m4a|aac|ogg|webm|flac)$/i.test(file.name)) { setError("Choose a supported audio file such as WAV, MP3, M4A, OGG, or WebM."); return; }
     if (!window.AudioContext) { setError("Audio analysis is not available in this browser."); return; }
@@ -264,7 +268,7 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mounted.current) { stream.getTracks().forEach(track => track.stop()); return; }
       recordingStream.current = stream;
-      setCandidate(null); setSourceName(""); setSourceFile(null); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
+      setCandidate(null); setSourceName(""); setSourceFile(null); setRecordingCredit(""); setRightsDetails(""); setRightsUrl(""); setRightsConfirmed(false); setAudioOnsets([]); setWaveform([]); setClipDurationMs(0); setAudioUrl(""); setEstimate(null);
       const mimeType = typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : undefined;
       const activeRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       const chunks: BlobPart[] = [];
@@ -279,7 +283,8 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
         recordingLimit.current = null;
         setRecording(false); setRecordingStarted(false);
         if (!chunks.length) { setError("No microphone audio was captured. Try recording again."); return; }
-        const file = new File(chunks, `microphone-rhythm-${Date.now()}.webm`, { type: activeRecorder.mimeType || chunks[0]?.type || "audio/webm" });
+        const firstChunkType = chunks[0] instanceof Blob ? chunks[0].type : "";
+        const file = new File(chunks, `microphone-rhythm-${Date.now()}.webm`, { type: activeRecorder.mimeType || firstChunkType || "audio/webm" });
         void readAudio(file);
       };
       setRecordSeconds(0); activeRecorder.start(); setRecordingStarted(true);
@@ -303,10 +308,11 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
 
   const saveCandidate = async () => {
     if (!candidate || saving) return;
+    if (!rightsConfirmed || !rightsDetails.trim()) { setError("Confirm your right to use the recording and add its permission or license details before saving it to your personal recording library."); return; }
     setSaving(true);
     let sourceAudio: EarChallengeItem["sourceAudio"];
     if (sourceFile) {
-      try { sourceAudio = await storeEarSourceAudio(sourceFile); }
+      try { sourceAudio = await storeEarSourceAudio(sourceFile, { credit: recordingCredit, rights: rightsDetails, rightsUrl }); }
       catch { setError("The notation was saved without its source clip because local audio storage was unavailable."); }
     }
     try {
@@ -345,7 +351,7 @@ export function EarAudioImportPanel({ disabled, onSave }: { disabled?: boolean; 
       <label>{t("Set voice for all hits")}<select value={bulkVoice} disabled={disabled || recording} onChange={event => setAllVoices(event.target.value as Instrument | "suggested")}><option value="mixed" disabled>{t("Per-hit voices")}</option><option value="suggested">{t("Keep suggested voices")}</option>{VOICES.map(value => <option value={value} key={value}>{t(value)}</option>)}</select></label>
       <label>{t("Voice for notation edits")}<select value={voice} disabled={disabled || recording} onChange={event => setVoice(event.target.value as Instrument)}>{VOICES.map(value => <option value={value} key={value}>{t(value)}</option>)}</select></label>
     </div>
-    {candidate ? <section className={styles.packPreview}><h4>{t("Correct the imported rhythm in notation")}</h4><p>{t(candidate.meter)} · {candidate.bars} {t(candidate.bars === 1 ? "bar" : "bars")} · {candidate.pattern.hits.length} {t("snapped hits")}</p><p>{t("Detected onsets are anchored to the first clear transient. Drag markers on the waveform to correct timing; you can also click a staff position to add or remove a hit.")}</p><TrainerNotationView pattern={candidate.pattern} meter={candidate.meter} grouping={candidate.grouping} showRhythmStems editor={{ instrument: voice, onToggle: toggleStep, isActive: step => candidate.pattern.hits.some(hit => hit.instrument === voice && hit.step === step), isEnabled: () => true }} /><p><small>{t("Keep a local copy of the source clip with this challenge so you can compare it with the notation later.")}</small></p><button className="button" type="button" disabled={disabled || saving} onClick={() => void saveCandidate()}>{t(saving ? "Saving source audio…" : "Save notation and source audio to a challenge pack")}</button></section> : null}
+    {candidate ? <section className={styles.packPreview}><h4>{t("Correct the imported rhythm in notation")}</h4><p>{t(candidate.meter)} · {candidate.bars} {t(candidate.bars === 1 ? "bar" : "bars")} · {candidate.pattern.hits.length} {t("snapped hits")}</p><p>{t("Detected onsets are anchored to the first clear transient. Drag markers on the waveform to correct timing; you can also click a staff position to add or remove a hit.")}</p><TrainerNotationView pattern={candidate.pattern} meter={candidate.meter} grouping={candidate.grouping} showRhythmStems editor={{ instrument: voice, onToggle: toggleStep, isActive: step => candidate.pattern.hits.some(hit => hit.instrument === voice && hit.step === step), isEnabled: () => true }} /><fieldset className={styles.audioRights}><legend>{t("Personal recording library details")}</legend><p>{t("The audio stays in this browser and is excluded from shared pack files. Add its performer and permission source so you can identify recordings you are allowed to practice with.")}</p><label>{t("Recording credit or performer")}<input maxLength={120} value={recordingCredit} onChange={event => setRecordingCredit(event.target.value)} placeholder={t("Your name or performer credit")} /></label><label>{t("Permission or license details")}<input maxLength={240} required value={rightsDetails} onChange={event => setRightsDetails(event.target.value)} placeholder={t("Self-recorded, licensed for practice, or permission source")} /></label><label>{t("License or permission link · optional")}<input type="url" maxLength={320} value={rightsUrl} onChange={event => setRightsUrl(event.target.value)} placeholder="https://" /></label><label className="teacher-report-consent"><input type="checkbox" checked={rightsConfirmed} onChange={event => setRightsConfirmed(event.target.checked)} /> {t("I own this recording or have permission to store it for personal practice.")}</label></fieldset><button className="button" type="button" disabled={disabled || saving || !rightsConfirmed || !rightsDetails.trim()} onClick={() => void saveCandidate()}>{t(saving ? "Saving source audio…" : "Save notation and recording to my groove library")}</button></section> : null}
     {error ? <p role="status" aria-live="polite">{t(error)}</p> : null}
   </section>;
 }

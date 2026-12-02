@@ -3,6 +3,7 @@
 import { backbeatPulseIndices, challengeTargets, improvisationPhraseSettings, improvisationScoreGrid, isSwing, meterParts, nearestTimingPosition, notationFlagCount, phraseDuration, playerPhraseStart, promptForPhrase, stepDuration, timingGridDuration, timingReview, type ImprovisationHit, type ImprovisationSettings } from '@/lib/improvisation';
 import type { Instrument } from '@/lib/types';
 import { useLocalization } from './LocalizationProvider';
+import type { TrainerVoice } from '@/lib/types';
 import styles from './ImprovisationStudio.module.css';
 import { DrumStaffNotation, type DrumNotationEvent, type DrumNotationFrame } from './TrainerNotationView';
 
@@ -10,7 +11,7 @@ export function ImprovisationTimingReview({ settings, phrase, hits, sessionHits 
   const { t, formatNumber } = useLocalization();
   const phraseSettings = improvisationPhraseSettings(settings, phrase);
   const beatMs = 60000 / phraseSettings.bpm, { numerator, denominator, stepsPerPulse, stepsPerBar } = meterParts(phraseSettings), pulseMs = beatMs * (denominator === 4 ? 1 : 0.5), prompt = promptForPhrase(settings, phrase);
-  const targets: Array<{ atMs: number; instrument: Instrument; label: string }> = [];
+  const targets: Array<{ atMs: number; instrument: TrainerVoice; label: string }> = [];
   if (settings.mode === 'trading' && phraseSettings.challenge !== 'none') targets.push(...challengeTargets(phraseSettings, phrase).map(hit => ({ atMs: hit.step * beatMs / 4, instrument: hit.instrument, label: 'Challenge note' })));
   else {
     if (prompt === 'backbeat') for (let bar = 0; bar < phraseSettings.bars; bar++) for (const beat of backbeatPulseIndices(phraseSettings)) targets.push({ atMs: (bar * numerator + beat) * pulseMs, instrument: 'snare', label: 'Backbeat' });

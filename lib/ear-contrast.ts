@@ -31,7 +31,7 @@ function rudimentPattern(value: EarRudiment, seed: number): PracticePattern {
   for (let step = 0; step < 16; step += 1) {
     if (["flam", "drag", "buzz-roll"].includes(value)) {
       if (step % 4 !== 0) continue;
-      hits.push({ step, instrument: "snare", sticking: sticking[(step / 4) % sticking.length] as "R" | "L", accent: true, articulation: value === "buzz-roll" ? "buzz" : value });
+      hits.push({ step, instrument: "snare", sticking: sticking[(step / 4) % sticking.length] as "R" | "L", accent: true, articulation: value === "buzz-roll" ? "buzz" : value === "flam" || value === "drag" ? value : undefined });
     } else hits.push({ step, instrument: "snare", sticking: sticking[step % sticking.length] as "R" | "L", ...(step % 4 === 0 ? { accent: true } : {}) });
   }
   return pattern(`ear-contrast-${seed}-${value}`, value, "4/4", 1, hits);

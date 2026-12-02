@@ -3,6 +3,7 @@ import type { SongInstrument } from "./types";
 
 export type MidiVoiceMapping = Record<number, SongInstrument | "ignore">;
 export type MidiTrackVoiceMapping = Record<string, SongInstrument | "ignore">;
+export type MidiImportTimebase = { kind: "ppq"; ticksPerQuarter: number } | { kind: "smpte"; framesPerSecond: number; ticksPerFrame: number };
 export type MidiImportPreview = {
   title: string;
   notes: Array<{ tick: number; note: number; velocity: number; track: number }>;
@@ -12,6 +13,7 @@ export type MidiImportPreview = {
   pitches: Array<{ note: number; count: number; defaultVoice: SongInstrument | null }>;
   ppq: number;
   lastTick: number;
+  timebase: MidiImportTimebase;
 };
 export type MidiImportResult = { song: DrumSong; noteCount: number; ignoredNoteCount: number };
 
@@ -44,7 +46,19 @@ function decodeMidi(buffer: ArrayBuffer) {
   if (format > 1) throw new Error("MIDI format 2 contains separate sequences and cannot be combined into one Song Builder arrangement.");
   const trackCount = view.getUint16(10, false);
   const division = view.getUint16(12, false);
-  if (division & 0x8000 || !division) throw new Error("SMPTE-based MIDI timing is not supported yet. Export the file with a musical tick resolution.");
+  let timebase: MidiImportTimebase;
+  let ppq = division;
+  if (division & 0x8000) {
+    const frameCode = (division >> 8) & 0xff;
+    const signedFrameCode = frameCode > 127 ? frameCode - 256 : frameCode;
+    const ticksPerFrame = division & 0xff;
+    const framesPerSecond = signedFrameCode === -24 ? 24 : signedFrameCode === -25 ? 25 : signedFrameCode === -29 ? 30000 / 1001 : signedFrameCode === -30 ? 30 : 0;
+    if (!framesPerSecond || !ticksPerFrame) throw new Error("This MIDI file uses an unsupported SMPTE frame rate or has zero ticks per frame.");
+    timebase = { kind: "smpte", framesPerSecond, ticksPerFrame };
+  } else {
+    if (!division) throw new Error("This MIDI file has zero ticks per quarter note.");
+    timebase = { kind: "ppq", ticksPerQuarter: division };
+  }
   let offset = 8 + headerLength;
   const notes: MidiNote[] = [];
   const tempos: MidiTempo[] = [];
@@ -116,7 +130,38 @@ function decodeMidi(buffer: ArrayBuffer) {
   notes.sort((left, right) => left.tick - right.tick);
   tempos.sort((left, right) => left.tick - right.tick);
   meters.sort((left, right) => left.tick - right.tick);
-  return { notes, tempos, meters, lastTick, ppq: division, trackNames };
+  if (timebase.kind === "smpte") {
+    const normalizedPpq = 480;
+    const ticksPerSecond = timebase.framesPerSecond * timebase.ticksPerFrame;
+    const tempoSegments: Array<{ tick: number; beat: number; bpm: number }> = [{ tick: 0, beat: 0, bpm: 80 }];
+    let accumulatedBeat = 0;
+    for (const event of tempos) {
+      const previous = tempoSegments.at(-1)!;
+      accumulatedBeat = previous.beat + Math.max(0, event.tick - previous.tick) / ticksPerSecond * previous.bpm / 60;
+      tempoSegments.push({ tick: event.tick, beat: accumulatedBeat, bpm: event.bpm });
+    }
+    const musicalTickAt = (sourceTick: number) => {
+      let low = 0, high = tempoSegments.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (tempoSegments[middle]!.tick <= sourceTick) low = middle + 1;
+        else high = middle;
+      }
+      const segment = tempoSegments[Math.max(0, low - 1)]!;
+      const beat = segment.beat + Math.max(0, sourceTick - segment.tick) / ticksPerSecond * segment.bpm / 60;
+      return Math.max(0, Math.round(beat * normalizedPpq));
+    };
+    return {
+      notes: notes.map(note => ({ ...note, tick: musicalTickAt(note.tick) })),
+      tempos: tempos.map(event => ({ ...event, tick: musicalTickAt(event.tick) })),
+      meters: meters.map(event => ({ ...event, tick: musicalTickAt(event.tick) })),
+      lastTick: musicalTickAt(lastTick),
+      ppq: normalizedPpq,
+      timebase,
+      trackNames,
+    };
+  }
+  return { notes, tempos, meters, lastTick, ppq, timebase, trackNames };
 }
 
 function identifyVoice(note: number): SongInstrument | null {
@@ -250,7 +295,7 @@ export function createSongFromMidiPreview(preview: MidiImportPreview, options: {
   const song: DrumSong = {
     id: crypto.randomUUID(), title: preview.title, artist: options.artist?.trim().slice(0, 120) || "MIDI import",
     difficulty: "Intermediate", bpm: baseBpm, meter: baseMeter, tags: ["midi import"],
-    notes: `Imported with ${preview.ppq} ticks per quarter note. ${tempoChanges} tempo value(s), ${meterChanges} meter value(s); events take effect at the next measure boundary.`,
+    notes: `${preview.timebase.kind === "smpte" ? `Imported from SMPTE ${preview.timebase.framesPerSecond.toFixed(preview.timebase.framesPerSecond % 1 ? 3 : 0)} fps at ${preview.timebase.ticksPerFrame} ticks per frame; events were converted to a 480 PPQ musical grid. ` : `Imported with ${preview.ppq} ticks per quarter note. `}${tempoChanges} tempo value(s), ${meterChanges} meter value(s); events take effect at the next measure boundary.`,
     sections, createdAt: now, updatedAt: now
   };
   return { song, noteCount: importedCount, ignoredNoteCount };

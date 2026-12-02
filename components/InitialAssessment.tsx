@@ -8,7 +8,7 @@ import { compactNotation } from '@/lib/song-compact-notation';
 import { sightNotationBars, type SightExercise } from '@/lib/sight-reading';
 import type { DrumSong } from '@/lib/song-library';
 import { lessons, patterns } from '@/lib/curriculum';
-import type { Instrument } from '@/lib/types';
+import type { Instrument, TrainerVoice } from '@/lib/types';
 import { useProgress } from './ProgressProvider';
 import { useLocalization } from './LocalizationProvider';
 import { useAssessment } from './useAssessment';
@@ -66,7 +66,7 @@ function AssessmentSession({profileId}:{profileId:string}) {
   const [mappingReviewed,setMappingReviewed]=useState(false);
   const [soundEnabled,setSoundEnabled]=useState(false);
   const [checkHits,setCheckHits]=useState(0);
-  const [checkedVoices,setCheckedVoices]=useState<Set<Instrument>>(()=>new Set());
+  const [checkedVoices,setCheckedVoices]=useState<Set<TrainerVoice>>(()=>new Set());
   const [checkVelocityRange,setCheckVelocityRange]=useState<{min:number;max:number}|null>(null);
   const [transferActive,setTransferActive]=useState(false);
   const [inputs,setInputs]=useState<{id:string;name:string}[]>([]);
@@ -109,7 +109,7 @@ function AssessmentSession({profileId}:{profileId:string}) {
     const blur=()=>{if(player.phase==='playing'||player.phase==='count-in'){player.stop(true);setTransferActive(false);}};window.addEventListener('blur',blur);
     return()=>{alive.current=false;document.removeEventListener('visibilitychange',interrupt);window.removeEventListener('blur',blur);player.stop();if(midi.current){midi.current.inputs.forEach(i=>i.onmidimessage=null);midi.current.onstatechange=null;}};
   },[player]);
-  const acceptHit=useCallback((voice:Instrument,input:AssessmentInput,at=performance.now(),velocity?:number)=>{
+  const acceptHit=useCallback((voice:TrainerVoice,input:AssessmentInput,at=performance.now(),velocity?:number)=>{
     if(input!==source)return;
     if(stage==='setup'){
       if(soundEnabled){
@@ -131,7 +131,7 @@ function AssessmentSession({profileId}:{profileId:string}) {
     if(!midi.current)return;
     midi.current.inputs.forEach(input=>{input.onmidimessage=source==='midi'&&input.id===midiId?event=>{
       const data=event.data;if(!data||(data[0]&0xf0)!==0x90||data[2]===0)return;
-      let voice:Instrument|null=null;try{voice=getTrainerDeviceProfile(parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))),`midi:${midiId}`).midiMap[data[1]];}catch{/* Default mapping remains available through Trainer. */}
+       let voice:TrainerVoice|null=null;try{voice=getTrainerDeviceProfile(parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))),`midi:${midiId}`).midiMap[data[1]];}catch{/* Default mapping remains available through Trainer. */}
       if(voice)acceptHit(voice,'midi',event.timeStamp,data[2]);
     }:null;});
   },[midiId,source,inputs,acceptHit,profileId]);

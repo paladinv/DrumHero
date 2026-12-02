@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { createDrumAudio, type DrumAudio } from "@/lib/audio";
 import { adaptiveEarLevel, createEarComparison, createEarExercise, createEarVoiceComparison, earBarDurationMs, earHitOffsetMs, earMeterGroups, earMeterGroupings, earPatternBank, EAR_FEELS, EAR_GROOVE_STYLES, EAR_GROOVE_LESSONS, EAR_CHALLENGE_PACKS_KEY, EAR_HISTORY_KEY, EAR_LEVELS, EAR_METERS, EAR_REVIEW_KEY, EAR_TEACHER_REPORTS_KEY, explainEarAnswer, parseEarChallengePack, parseEarChallengePacks, parseEarHistory, parseEarReviewSchedule, parseEarTeacherReport, parseEarTeacherReports, recommendedEarLevel, scoreEarAttempt, scoreEarDictation, skillsForEarPattern, updateEarReviewSchedule, type EarAssignment, type EarAttempt, type EarBarTiming, type EarChallengeItem, type EarChallengePack, type EarChallengePackPayload, type EarConfusion, type EarErrorCell, type EarExercise, type EarFeel, type EarFeelDetail, type EarGrooveStyle, type EarLevel, type EarMeter, type EarMode, type EarPhraseBars, type EarResult, type EarReviewItem, type EarRudiment, type EarSkill, type EarTeacherReport, type EarTimingCell, type EarVoiceStats } from "@/lib/ear-training";
@@ -18,6 +18,7 @@ import { TrainerNotationView } from "./TrainerNotationView";
 import { EarAudioImportPanel } from "./EarAudioImportPanel";
 import { EarMusicXmlImportPanel } from "./EarMusicXmlImportPanel";
 import { EarSongLibraryPanel, type SongEarSelection } from "./EarSongLibraryPanel";
+import { EarTrainingClassroomLive } from "./EarTrainingClassroomLive";
 import { earPatternToMusicXml } from "@/lib/ear-training-export";
 
 type Phase = "ready" | "loading" | "listening" | "preview" | "recall-delay" | "answer" | "locate" | "count-in" | "playing" | "results";
@@ -35,6 +36,9 @@ const timingLabels = { great: "Great", good: "Good", miss: "Missed", extra: "Ext
 const DEFAULT_EAR_MIDI_MAP: Record<Instrument, number> = { kick: 36, snare: 38, hihat: 42, tom: 50, crash: 49 };
 type EarMidiMaps = Record<string, Partial<Record<Instrument, number>>>;
 type NotationFeedback = Array<{ instrument: Instrument; step: number; review: "matched" | "missed" | "early" | "late" | "violation" }>;
+const subscribeToLocationSearch = (callback: () => void) => { window.addEventListener("popstate", callback); return () => window.removeEventListener("popstate", callback); };
+const getLocationSearch = () => window.location.search;
+const getServerLocationSearch = () => "";
 const EAR_RUDIMENTS: EarRudiment[] = ["single-stroke", "double-stroke", "paradiddle", "flam", "drag", "buzz-roll"];
 const rudimentLabels: Record<EarRudiment, string> = { "single-stroke": "Single-stroke roll", "double-stroke": "Double-stroke roll", paradiddle: "Paradiddle", flam: "Flam", drag: "Drag", "buzz-roll": "Buzz roll" };
 
@@ -88,7 +92,7 @@ function notationFeedback(result: ReturnType<typeof scoreEarAttempt> | null): No
 
 function errorCellsForResult(result: ReturnType<typeof scoreEarAttempt> | undefined): EarErrorCell[] {
   if (!result) return [];
-  const cells = result.rated.flatMap(hit => {
+  const cells = result.rated.flatMap<EarErrorCell>(hit => {
     if (hit.step === undefined || !isEarPanelVoice(hit.instrument)) return [];
     if (hit.rating === "miss" || hit.rating === "extra") return [{ instrument: hit.instrument, step: hit.step, rating: hit.rating }];
     if (hit.rating === "good" && hit.offsetMs !== null) return [{ instrument: hit.instrument, step: hit.step, rating: hit.offsetMs < 0 ? "early" : "late" }];
@@ -826,6 +830,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
   const [countingSystem, setCountingSystem] = useState<CountingSystem>("numeric");
   const [phraseBars, setPhraseBars] = useState<EarPhraseBars>(1);
   const [meter, setMeter] = useState<EarMeter>("4/4");
+  const [grouping, setGrouping] = useState<number[]>([]);
   const [feel, setFeel] = useState<EarFeel>("straight");
   const [grooveStyle, setGrooveStyle] = useState<EarGrooveStyle>("free");
   const [complexity, setComplexity] = useState<1 | 2 | 3>(2);
@@ -868,6 +873,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
   const [dictationNoteValue, setDictationNoteValue] = useState<4 | 8 | 12 | 16 | 20>(8);
   const [result, setResult] = useState<ReturnType<typeof scoreEarAttempt> | null>(null);
   const [history, setHistory] = useState<EarResult[]>([]);
+  const [journalDrafts, setJournalDrafts] = useState<Record<string, string>>({});
   const [reviewSchedule, setReviewSchedule] = useState<EarReviewItem[]>([]);
   const [timingProfiles, setTimingProfiles] = useState<EarTimingProfiles>({});
   const [timingProfilesReady, setTimingProfilesReady] = useState(false);
@@ -882,6 +888,8 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
   const [sourceAudioRef, setSourceAudioRef] = useState<EarChallengeItem["sourceAudio"] | null>(null);
   const [sourceAudioUrl, setSourceAudioUrl] = useState<string | null>(null);
   const [sourceAudioStatus, setSourceAudioStatus] = useState<"idle" | "loading" | "ready" | "missing">("idle");
+  const [sourcePlaybackRate, setSourcePlaybackRate] = useState<0.75 | 1 | 1.25 | 1.5>(1);
+  const sourceAudioPlayer = useRef<HTMLAudioElement | null>(null);
   const [challengePacks, setChallengePacks] = useState<EarChallengePack[]>([]);
   const [challengePacksReady, setChallengePacksReady] = useState(false);
   const [challengePackName, setChallengePackName] = useState("My rhythm pack");
@@ -894,6 +902,9 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
   const [teacherReportsReady, setTeacherReportsReady] = useState(false);
   const [packMessage, setPackMessage] = useState("");
   const [activeChallenge, setActiveChallenge] = useState<{ packId: string; index: number } | null>(null);
+  const locationSearch = useSyncExternalStore(subscribeToLocationSearch, getLocationSearch, getServerLocationSearch);
+  const requestedClassroomLiveId = new URLSearchParams(locationSearch).get("classroomLive");
+  const classroomLiveId = requestedClassroomLiveId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedClassroomLiveId) ? requestedClassroomLiveId : "";
   const [activeWeeklyChallengeId, setActiveWeeklyChallengeId] = useState<string | null>(null);
   const currentWeek = localWeekKey();
   const [reviewClock, setReviewClock] = useState(0);
@@ -930,6 +941,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     }).catch(() => { if (active) setSourceAudioStatus("missing"); });
     return () => { active = false; if (createdUrl) URL.revokeObjectURL(createdUrl); };
   }, [sourceAudioRef?.id]);
+  useEffect(() => { if (sourceAudioPlayer.current) sourceAudioPlayer.current.playbackRate = sourcePlaybackRate; }, [sourceAudioUrl, sourcePlaybackRate]);
   useEffect(() => {
     if (!printScore) return;
     document.body.classList.add("rhythm-ear-score-printing");
@@ -1020,6 +1032,12 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     }, 0);
     return () => clearTimeout(timer);
   }, [storageKey, reviewStorageKey, planStorageKey, challengePackStorageKey, timingProfileStorageKey, midiMapStorageKey, teacherReportsStorageKey, t]);
+
+  useEffect(() => {
+    const refreshPortablePacks = () => setChallengePacks(parseEarChallengePacks(localStorage.getItem(challengePackStorageKey)));
+    window.addEventListener("drum-hero:ear-training-packs-change", refreshPortablePacks);
+    return () => window.removeEventListener("drum-hero:ear-training-packs-change", refreshPortablePacks);
+  }, [challengePackStorageKey]);
 
   useEffect(() => {
     if (!timingProfilesReady) return;
@@ -1136,7 +1154,12 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     }) : [];
     const activePack = activeChallenge ? challengePacks.find(pack => pack.id === activeChallenge.packId) : undefined;
     const isAssisted = assistedOverride || hapticPulse || spokenCounting || (notationSupport !== "off" && (modeOverride === "play" || modeOverride === "voice" || modeOverride === "tempo-transfer" || modeOverride === "tempo-estimate"));
-    const entry: EarResult = { id: crypto.randomUUID(), playedAt: new Date().toISOString(), level: modeOverride === "dropout" || modeOverride === "tempo-ramp" ? "pulse" : level, mode: modeOverride, score, replays: Math.max(0, listens - 1), assisted: isAssisted, ...(confidenceRating ? { confidence: confidenceRating } : {}), skills, meter: overrides.meter ?? (modeOverride === "dropout" ? "4/4" : trainingExercise?.meter ?? meter), feel: modeOverride === "dropout" || modeOverride === "tempo-ramp" ? "straight" : trainingExercise?.feel ?? feel, ...((overrides.grouping ?? trainingExercise?.grouping) ? { grouping: overrides.grouping ?? trainingExercise?.grouping } : {}), bars: overrides.bars ?? (modeOverride === "dropout" ? 4 : trainingExercise?.bars ?? phraseBars), style: trainingExercise?.style ?? grooveStyle, focus: trainingExercise?.focus, complexity: trainingExercise?.complexity ?? complexity, voice: trainingExercise?.voice, lessonId: trainingExercise?.lessonId, ...(trainingExercise || overrides.bpm ? { bpm: overrides.bpm ?? (modeOverride === "tempo-transfer" ? transferAnswerBpm : bpm), ...(trainingExercise ? { subdivision: trainingExercise.pattern.subdivision } : {}) } : {}), ...(modeOverride === "tempo-transfer" || modeOverride === "tempo-estimate" ? { sourceBpm: trainingExercise?.sourceBpm ?? bpm } : {}), ...((modeOverride === "play" || modeOverride === "voice" || modeOverride === "tempo-transfer") ? { input: inputMode } : {}), ...(overrides.confusion ? { confusion: overrides.confusion } : {}), ...(scoredResult ? { meanOffsetMs, timedHits: timed.length, voiceStats, ...(timingCells ? { timingCells } : {}), ...(barTiming ? { barTiming } : {}), ...(errorCells.length ? { errorCells } : {}), ...(scoredResult.summary.dynamicsScore === undefined ? {} : { dynamicsScore: scoredResult.summary.dynamicsScore }) } : {}), ...(activeChallenge && modeOverride !== "tempo-ramp" ? { challengePackId: activeChallenge.packId, challengePackIndex: activeChallenge.index } : {}), ...(activePack?.assignment && modeOverride !== "tempo-ramp" ? { assignmentId: activePack.assignment.id } : {}), ...(activeWeeklyChallengeId && modeOverride !== "tempo-ramp" ? { weeklyChallengeId: activeWeeklyChallengeId } : {}) };
+    const historyBpm = overrides.bpm ?? (modeOverride === "tempo-transfer" ? transferAnswerBpm : modeOverride === "tempo-estimate" ? trainingExercise?.sourceBpm ?? bpm : bpm);
+    const playedHits = analyzedPattern && scoredResult && Number.isFinite(historyBpm)
+      ? scoredResult.rated.filter(hit => hit.rating !== "miss" && typeof hit.atMs === "number" && hit.atMs >= 0).slice(0, 384).map(hit => ({ instrument: hit.instrument as Instrument, step: hit.atMs! / stepDurationMs(historyBpm, analyzedPattern.subdivision), atMs: hit.atMs!, rating: hit.rating as "great" | "good" | "extra", offsetMs: hit.offsetMs, ...(hit.velocity === undefined ? {} : { velocity: hit.velocity }) }))
+      : undefined;
+    const snapshot = analyzedPattern && analyzedPattern.hits.length <= 192 ? { ...analyzedPattern, hits: analyzedPattern.hits.map(hit => ({ ...hit })) } : undefined;
+    const entry: EarResult = { id: crypto.randomUUID(), playedAt: new Date().toISOString(), level: modeOverride === "dropout" || modeOverride === "tempo-ramp" ? "pulse" : level, mode: modeOverride, score, replays: Math.max(0, listens - 1), assisted: isAssisted, ...(confidenceRating ? { confidence: confidenceRating } : {}), skills, meter: overrides.meter ?? (modeOverride === "dropout" ? "4/4" : trainingExercise?.meter ?? meter), feel: modeOverride === "dropout" || modeOverride === "tempo-ramp" ? "straight" : trainingExercise?.feel ?? feel, ...((overrides.grouping ?? trainingExercise?.grouping) ? { grouping: overrides.grouping ?? trainingExercise?.grouping } : {}), bars: overrides.bars ?? (modeOverride === "dropout" ? 4 : trainingExercise?.bars ?? phraseBars), style: trainingExercise?.style ?? grooveStyle, focus: trainingExercise?.focus, complexity: trainingExercise?.complexity ?? complexity, voice: trainingExercise?.voice, lessonId: trainingExercise?.lessonId, ...(trainingExercise || overrides.bpm ? { bpm: historyBpm, ...(trainingExercise ? { subdivision: trainingExercise.pattern.subdivision } : {}) } : {}), ...(modeOverride === "tempo-transfer" || modeOverride === "tempo-estimate" ? { sourceBpm: trainingExercise?.sourceBpm ?? bpm } : {}), ...((modeOverride === "play" || modeOverride === "voice" || modeOverride === "tempo-transfer") ? { input: inputMode } : {}), ...(overrides.confusion ? { confusion: overrides.confusion } : {}), ...(snapshot ? { patternSnapshot: snapshot } : {}), ...(playedHits?.length ? { playedHits } : {}), ...(scoredResult ? { meanOffsetMs, timedHits: timed.length, voiceStats, ...(timingCells ? { timingCells } : {}), ...(barTiming ? { barTiming } : {}), ...(errorCells.length ? { errorCells } : {}), ...(scoredResult.summary.dynamicsScore === undefined ? {} : { dynamicsScore: scoredResult.summary.dynamicsScore }) } : {}), ...(activeChallenge && modeOverride !== "tempo-ramp" ? { challengePackId: activeChallenge.packId, challengePackIndex: activeChallenge.index } : {}), ...(activePack?.assignment && modeOverride !== "tempo-ramp" ? { assignmentId: activePack.assignment.id } : {}), ...(activeWeeklyChallengeId && modeOverride !== "tempo-ramp" ? { weeklyChallengeId: activeWeeklyChallengeId } : {}) };
     const next = [...historyRef.current, entry].slice(-100);
     historyRef.current = next;
     setHistory(next);
@@ -1150,7 +1173,8 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     try { localStorage.setItem(storageKey, JSON.stringify({ version: 1, results: next })); }
     catch { setMessage(t("This result could not be saved. You can keep practicing.")); }
     if (!isAssisted && skills.length) {
-      const nextReviews = updateEarReviewSchedule(reviewSchedule, skills, score);
+      const reviewPhrase = trainingExercise && snapshot && score < 85 ? { pattern: snapshot, meter: overrides.meter ?? trainingExercise.meter, feel: trainingExercise.feel, ...(overrides.grouping ?? trainingExercise.grouping ? { grouping: overrides.grouping ?? trainingExercise.grouping } : {}), bpm: historyBpm } : undefined;
+      const nextReviews = updateEarReviewSchedule(reviewSchedule, skills, score, Date.now(), reviewPhrase);
       setReviewSchedule(nextReviews);
       try { localStorage.setItem(reviewStorageKey, JSON.stringify(nextReviews)); } catch { /* Review scheduling stays usable in memory. */ }
     }
@@ -1206,7 +1230,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     const comparison = exerciseMode === "voice-change" ? createEarVoiceComparison(pattern, seed ^ 0x417cb9) : createEarComparison(pattern, seed ^ 0x417cb9);
     const groupingChoices = exerciseMode === "grouping" ? earMeterGroupings(targetMeter) : undefined;
     const groupingAnswer = groupingChoices?.findIndex(value => value.join("+") === targetGrouping?.join("+")) ?? -1;
-    const voiceChoices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+    const voiceChoices: TrainerVoice[] = ["kick", "snare", "hihat", "tom", "crash"];
     const changedVoice = comparison.changedVoice;
     const detailAnswer = feelDetail ? detailChoices!.indexOf(feelDetail.value) : -1;
     const next: EarExercise = { ...base, pattern, comparison, ...(exerciseMode === "voice" && voices.length ? { voice: voices[(seed >>> 13) % voices.length]! } : {}), ...(groupingChoices?.length ? { groupingChoices, answer: Math.max(0, groupingAnswer) } : {}), ...(changedVoice ? { changedVoice, answer: voiceChoices.indexOf(changedVoice) } : {}), ...(exerciseMode === "tempo-estimate" ? { sourceBpm: 52 + ((seed >>> 7) % 99), answer: 0 } : {}), ...(feelDetail ? { feelDetail, feelDetailChoices: detailChoices, answer: detailAnswer } : {}), ...(rudiment ? { rudiment, rudimentChoices: EAR_RUDIMENTS, answer: EAR_RUDIMENTS.indexOf(rudiment) } : {}) };
@@ -1498,8 +1522,10 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
 
   const chooseErrorStep = (step: number) => {
     if (!exercise?.comparison?.changed || phase !== "locate") return;
-    const isCorrect = step === exercise.comparison.toStep;
-    const confusion = isCorrect ? undefined : { skill: "error-detection" as const, expected: `step ${exercise.comparison.toStep + 1}`, chosen: `step ${step + 1}` };
+    const toStep = exercise.comparison.toStep;
+    if (toStep === undefined) return;
+    const isCorrect = step === toStep;
+    const confusion = isCorrect ? undefined : { skill: "error-detection" as const, expected: `step ${toStep + 1}`, chosen: `step ${step + 1}` };
     setErrorLocation(step); save(isCorrect ? 100 : 50, ["error-detection"], mode, exercise, assisted, confusion ? { confusion } : {}); setPhase("results");
   };
 
@@ -1625,6 +1651,10 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     else setChallengePacks(current => [...current, { id: crypto.randomUUID(), name, createdAt: new Date().toISOString(), items: [item] }]);
     setPackMessage(t(`Saved ${item.pattern.name} to ${name}.`));
     return true;
+  };
+
+  const updateChallengeStepNote = (packId: string, itemId: string, stepNote: string) => {
+    setChallengePacks(current => current.map(pack => pack.id !== packId ? pack : { ...pack, items: pack.items.map(item => item.id !== itemId ? item : { ...item, ...(stepNote.trim() ? { stepNote: stepNote.slice(0, 400) } : { stepNote: undefined }) }) }));
   };
 
   const saveCurrentToPack = () => {
@@ -1794,7 +1824,19 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     setExercise(contrastExercise); setPhase("ready"); setListens(0); setAssisted(false); setSelected(null); setConfidenceRating(null); setReviewSegment("full"); setErrorLocation(null); setDictationDraft([]); setResult(null); setLastScore(null); setLiveFeedback(null); setSongLinkedLabel("");
     setMessage(t("A/B contrast drill. Listen closely, then choose the notation that matches the rhythm you heard."));
   };
-  const startDueReview = (item: EarReviewItem) => startSkillReview(item.skill);
+  const startSavedPhraseReview = (item: EarReviewItem) => {
+    if (!item.phrase) { startSkillReview(item.skill); return; }
+    const phrase = item.phrase;
+    const numerator = Number(phrase.meter.split("/")[0]), denominator = Number(phrase.meter.split("/")[1]);
+    const bars = Math.max(1, Math.min(8, Math.round(phrase.pattern.beats / (numerator * 4 / denominator)))) as EarPhraseBars;
+    stop(); setActiveChallenge(null); setActiveWeeklyChallengeId(null); setSourceAudioRef(null); setWeakBarLoop(null);
+    setMode("play"); setLevel(levelForSkill(item.skill)); setMeter(phrase.meter); setGrouping(phrase.grouping ?? earMeterGroupings(phrase.meter)[0] ?? []);
+    setFeel(phrase.feel); setGrooveStyle("free"); setComplexity(2); setFocusSkill(item.skill); setPhraseBars(bars); setBpm(phrase.bpm); setNotationSupport("off"); setRecallSupport("guided"); setInputMode("pads");
+    setExercise({ pattern: phrase.pattern, choices: [], answer: 0, meter: phrase.meter, feel: phrase.feel, ...(phrase.grouping ? { grouping: phrase.grouping } : {}), bars, style: "free", focus: item.skill, complexity: 2 });
+    setPhase("ready"); setListens(0); setAssisted(false); setSelected(null); setConfidenceRating(null); setReviewSegment("full"); setErrorLocation(null); setDictationDraft([]); setResult(null); setLastScore(null); setLiveFeedback(null);
+    setMessage(t("Reviewing the exact phrase from your earlier attempt. The notation shows the rhythm before you begin."));
+  };
+  const startDueReview = (item: EarReviewItem) => startSavedPhraseReview(item);
 
   const preview = useCallback(async () => {
     if (!exercise) return;
@@ -1841,6 +1883,35 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
     timers.current.push(setTimeout(() => { player.silence(); setPhase("results"); }, 120 + countDuration + duration + 180));
   }, [exercise, result, prepareAudio, bpm, transferAnswerBpm, mode, previewSpeed, previewVoice, reviewSegment]);
 
+  const playHistoricalTake = useCallback(async (entry: EarResult, kind: "target" | "attempt") => {
+    const pattern = entry.patternSnapshot;
+    if (!pattern) return;
+    stop();
+    const player = await prepareAudio();
+    if (!player) return;
+    const playbackBpm = Math.max(40, Math.min(200, entry.bpm ?? pattern.defaultBpm));
+    const playbackMeter = entry.meter ?? "4/4";
+    const countDuration = countInDurationMs(playbackBpm, playbackMeter, 1, entry.grouping);
+    const countStart = performance.now() + 120;
+    const phraseStart = countStart + countDuration;
+    setPhase("preview");
+    scheduleCountIn(player, countStart, playbackBpm, playbackMeter, 1, entry.grouping);
+    if (kind === "target") scheduleEarPattern(player, pattern, phraseStart, playbackBpm, entry.feel ?? "straight");
+    else for (const hit of entry.playedHits ?? []) player.scheduleHit(hit.instrument, phraseStart + hit.atMs, false, hit.velocity);
+    timers.current.push(setTimeout(() => { player.silence(); setPhase("results"); }, 120 + countDuration + earBarDurationMs(pattern, playbackBpm) + 180));
+  }, [prepareAudio, stop]);
+
+  const saveJournalNote = (entryId: string) => {
+    const current = historyRef.current.find(item => item.id === entryId);
+    if (!current) return;
+    const note = (journalDrafts[entryId] ?? current.journalNote ?? "").trim().slice(0, 500);
+    const next = historyRef.current.map(item => item.id === entryId ? { ...item, ...(note ? { journalNote: note } : { journalNote: undefined }) } : item);
+    historyRef.current = next; setHistory(next);
+    try { localStorage.setItem(storageKey, JSON.stringify({ version: 1, results: next })); setMessage(t("Practice note saved privately with this attempt.")); }
+    catch { setMessage(t("The note could not be saved in this browser.")); }
+    window.dispatchEvent(new Event("drum-hero:ear-training-change"));
+  };
+
   const visiblePads = pads.filter(pad => {
     if (mode === "voice" && exercise?.voice) return pad.voice === exercise.voice;
     return exercise ? exercise.pattern.hits.some(hit => hit.instrument === pad.voice) : pad.voice === "snare";
@@ -1870,7 +1941,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
   const subdivisionNames: Record<string, string> = { "4": "Quarter-note grid", "8": "Eighth-note grid", "12": "Triplet grid", "16": "Sixteenth-note grid" };
   const subdivisionAverages = dimensionSummary("subdivision");
   const voiceAverages = (() => {
-    const grouped = new Map<Instrument, { expected: number; matched: number; extra: number }>();
+    const grouped = new Map<TrainerVoice, { expected: number; matched: number; extra: number }>();
     for (const entry of history.filter(item => !item.assisted).slice(-60)) for (const stat of entry.voiceStats ?? []) {
       const current = grouped.get(stat.instrument) ?? { expected: 0, matched: 0, extra: 0 };
       current.expected += stat.expected; current.matched += stat.matched; current.extra += stat.extra; grouped.set(stat.instrument, current);
@@ -2156,6 +2227,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
 
   return <>
   <div className={styles.layout}>
+    {classroomLiveId ? <EarTrainingClassroomLive classroomId={classroomLiveId} autoJoin /> : null}
     <section className={`card ${styles.console}`} aria-label={t("Rhythm ear training")}>
       <div className={styles.settings}>
         <label>{t("Exercise")}<select value={mode} disabled={busy} onChange={event => { const value = event.target.value as EarMode; const nextLevel = value === "rudiment" ? "triplet" : value === "voice" || value === "voice-change" || value === "feel-detail" ? "groove" : value === "tempo-transfer" || value === "tempo-estimate" ? "rhythm" : level; const nextMeter = value === "grouping" && earMeterGroupings(meter).length < 2 ? "7/8" : meter; const nextGrouping = earMeterGroupings(nextMeter)[0] ?? []; setMode(value); setLevel(nextLevel); setMeter(nextMeter); setGrouping(nextGrouping); newExercise(nextLevel, { meter: nextMeter, grouping: nextGrouping, feel, style: grooveStyle, complexity, focus: value === "grouping" ? "meter-grouping" : value === "rudiment" ? "rudiments" : undefined }, value); }}><option value="play">{t("Listen and tap back")}</option><option value="identify">{t("Match the rhythm")}</option><option value="meter">{t("Name the meter")}</option><option value="grouping">{t("Hear the meter grouping")}</option><option value="feel">{t("Identify the feel")}</option><option value="feel-detail">{t("Measure swing and pocket")}</option><option value="dictation">{t("Transcribe in drum notation")}</option><option value="error">{t("Find the rhythmic change")}</option><option value="voice">{t("Isolate a drum voice")}</option><option value="voice-change">{t("Hear which drum voice changed")}</option><option value="rudiment">{t("Name the rudiment")}</option><option value="tempo-transfer">{t("Echo at a new tempo")}</option><option value="tempo-estimate">{t("Estimate the hidden tempo")}</option></select></label>
@@ -2184,9 +2256,9 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
       {adaptive ? <p className={styles.description}>{t("Adaptive practice changes one difficulty step at a time, so it is clear whether tempo, rhythm density, or phrase length got harder.")}</p> : null}
       {activeLesson ? <p className={styles.lessonContext}><strong>{t(activeLesson.name)}</strong> · {t(activeLesson.concept)}</p> : null}
       {songLinkedLabel ? <p className={styles.lessonContext}><strong>{t("Song-linked drill")}</strong> · {t(songLinkedLabel)}</p> : null}
-      {activeChallenge ? <p className={styles.lessonContext}><strong>{t(activeChallengePack?.name ?? "Challenge pack")}</strong> · {t("Rhythm")} {activeChallenge.index + 1} {t("of")} {activeChallengePack?.items.length ?? 0}</p> : null}
+      {activeChallenge ? <p className={styles.lessonContext}><strong>{t(activeChallengePack?.name ?? "Challenge pack")}</strong> · {t("Step")} {activeChallenge.index + 1} {t("of")} {activeChallengePack?.items.length ?? 0}{activeChallengePack?.items[activeChallenge.index]?.stepNote ? <><br /><span>{t(activeChallengePack.items[activeChallenge.index]!.stepNote!)}</span></> : null}</p> : null}
       {activeWeeklyChallengeId ? <p className={styles.lessonContext}><strong>{t("Weekly rhythm challenge")}</strong> · {currentWeek} · {t("Two bars of funk in 4/4 at 80 BPM")}</p> : null}
-      {sourceAudioRef ? <section className={styles.sourceAudio} aria-label={t("Original source audio reference")}><strong>{t("Original source audio")}</strong><p>{sourceAudioRef.name} · {t("Saved on this device only; it is not included in shared challenge files.")}</p>{sourceAudioUrl ? <audio controls preload="metadata" src={sourceAudioUrl} /> : <small role="status">{t(sourceAudioStatus === "loading" ? "Loading the saved source clip…" : "The source clip is not available on this device.")}</small>}</section> : null}
+      {sourceAudioRef ? <section className={styles.sourceAudio} aria-label={t("Original source audio reference")}><strong>{t("Original source audio")}</strong><p>{sourceAudioRef.name} · {t("Saved on this device only; it is not included in shared challenge files.")}</p>{sourceAudioRef.credit ? <p>{t("Recording credit")}: {sourceAudioRef.credit}</p> : null}{sourceAudioRef.rights ? <p>{t("Permission or license")}: {sourceAudioRef.rights}{sourceAudioRef.rightsUrl ? <> · <a href={sourceAudioRef.rightsUrl} target="_blank" rel="noreferrer">{t("View details")}</a></> : null}</p> : null}{sourceAudioUrl ? <><audio ref={sourceAudioPlayer} controls preload="metadata" src={sourceAudioUrl} /><label className={styles.sourceSpeed}>{t("Recording playback speed")}<select value={sourcePlaybackRate} onChange={event => setSourcePlaybackRate(Number(event.target.value) as 0.75 | 1 | 1.25 | 1.5)}><option value={0.75}>75%</option><option value={1}>100%</option><option value={1.25}>125%</option><option value={1.5}>150%</option></select></label></> : <small role="status">{t(sourceAudioStatus === "loading" ? "Loading the saved source clip…" : "The source clip is not available on this device.")}</small>}</section> : null}
       {(mode === "play" || mode === "voice" || mode === "tempo-transfer") ? <section className={styles.calibration} aria-label={t("Input timing calibration")}>
         <div><h3>{t("Input timing calibration")}</h3><p>{timingProfile ? t(`This input is corrected by ${timingProfile.offsetMs > 0 ? "+" : ""}${timingProfile.offsetMs} ms. Tap spread: ${timingProfile.spreadMs} ms.`) : t("Calibrate pads, MIDI, or microphone taps to compensate for device timing before scored rounds.")}</p></div>
         {inputMode === "midi" && midiDevices.length ? <label>{t("MIDI input")}<select value={midiDeviceId} disabled={busy} onChange={event => { setMidiDeviceId(event.target.value); midiProfileKeyRef.current = midiProfileKey(event.target.value); setCalibrationMessage(""); }} aria-label={t("MIDI input device")}>{midiDevices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label> : null}
@@ -2224,7 +2296,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
       {mode === "grouping" && phase === "answer" && exercise?.groupingChoices ? <fieldset className={styles.quizChoices}><legend>{t("Which eighth-note grouping did you hear?")}</legend>{exercise.groupingChoices.map((choice, index) => <button className="button-secondary" key={choice.join("+")} onClick={() => choose(index)}>{choice.join(" + ")}</button>)}</fieldset> : null}
       {mode === "rudiment" && phase === "answer" && exercise?.rudimentChoices ? <fieldset className={styles.quizChoices}><legend>{t("Which rudiment did you hear?")}</legend>{exercise.rudimentChoices.map((rudiment, index) => <button className="button-secondary" key={rudiment} onClick={() => choose(index)}>{t(rudimentLabels[rudiment])}</button>)}</fieldset> : null}
       {mode === "voice-change" && phase === "answer" ? <fieldset className={styles.quizChoices}><legend>{t("Which drum voice changed between the two full grooves?")}</legend>{coreVoices.map((voice, index) => <button className="button-secondary" key={voice} onClick={() => choose(index)}>{t(pads.find(pad => pad.voice === voice)?.label ?? voice)}</button>)}</fieldset> : null}
-      {mode === "feel-detail" && phase === "answer" && exercise?.feelDetailChoices ? <fieldset className={styles.quizChoices}><legend>{t(exercise.feelDetail.kind === "swing" ? "Which swing ratio did you hear?" : "How far was the snare from the pulse?")}</legend>{exercise.feelDetailChoices.map((value, index) => <button className="button-secondary" key={value} onClick={() => choose(index)}>{t(detailChoiceLabel(value))}</button>)}</fieldset> : null}
+      {mode === "feel-detail" && phase === "answer" && exercise?.feelDetailChoices ? <fieldset className={styles.quizChoices}><legend>{t(exercise.feelDetail?.kind === "swing" ? "Which swing ratio did you hear?" : "How far was the snare from the pulse?")}</legend>{exercise.feelDetailChoices.map((value, index) => <button className="button-secondary" key={value} onClick={() => choose(index)}>{t(detailChoiceLabel(value))}</button>)}</fieldset> : null}
       {mode === "tempo-estimate" && phase === "answer" ? <section className={styles.tempoEstimateAnswer} aria-label={t("Tempo estimate answer")}><label>{t("Your tempo estimate")}<span><input type="number" min={40} max={200} step={1} value={tempoGuess} onChange={event => setTempoGuess(Number(event.target.value))} /> {t("BPM")}</span></label><input type="range" aria-label={t("Tempo estimate slider")} min={40} max={200} step={1} value={tempoGuess} onChange={event => setTempoGuess(Number(event.target.value))} /><button className="button" type="button" onClick={submitTempoEstimate}>{t("Check tempo estimate")}</button></section> : null}
       {(mode === "play" || mode === "voice" || mode === "tempo-transfer") && inputMode === "pads" ? <div className={styles.pads} aria-label={t("Answer pads")}>
         {visiblePads.map(pad => <button data-ear-pad key={pad.voice} className={styles.pad} disabled={phase !== "playing" && phase !== "count-in"} onPointerDown={event => { event.preventDefault(); const pressure = event.pointerType !== "mouse" && event.pressure > 0 ? Math.round(event.pressure * 127) : undefined; hit(pad.voice, pressure); }} onClick={event => { if (event.detail === 0) hit(pad.voice); }}><strong>{t(pad.label)}</strong><kbd>{pad.key}</kbd></button>)}
@@ -2313,8 +2385,9 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
       </section>
       <section className={styles.analytics} aria-label={t("Confidence calibration")}><h4>{t("Confidence calibration")}</h4><p>{t("Compare how sure you felt with your score on unassisted first attempts.")}</p><ul className={styles.confidenceRows}>{confidenceCalibration.map(item => <li key={item.rating}><span>{t(item.rating === 1 ? "Guessing" : item.rating === 2 ? "Somewhat sure" : "Very sure")}</span><small>{item.average === null ? t("No attempts yet") : `${item.average}% ${t("average score")}`} · n={item.count}</small></li>)}</ul></section>
       <section className={styles.analytics} aria-label={t("Common rhythm confusions")}><h4>{t("Common rhythm confusions")}</h4>{confusionPairs.length ? <ul className={styles.confusionList}>{confusionPairs.map(pair => <li key={`${pair.skill}:${pair.expected}:${pair.chosen}`}><div><strong>{t(skillLabels[pair.skill])}</strong><span>{t("Expected")}: {t(pair.expected)} · {t("Chosen")}: {t(pair.chosen)}</span><small>{pair.count} {t("unassisted mix-ups")}</small></div><button className="button-secondary" disabled={busy} onClick={() => startConfusionContrast(pair)}>{t("Run A/B contrast")}</button></li>)}</ul> : <p>{t("Unassisted answer mix-ups will appear here so you can revisit the skills that need more contrast practice.")}</p>}</section>
-      <section className={styles.recommendation} aria-label={t("Spaced review schedule")}><h4>{t("Spaced review")}</h4>{dueReviews.length ? <><p>{t(`${dueReviews.length} skills are due for a short review.`)}</p><ul className={styles.reviewList}>{dueReviews.map(item => <li key={item.skill}><span>{t(skillLabels[item.skill])}</span><small>{t("Last score")}: {item.lastScore}%</small><button className="button-secondary" disabled={busy} onClick={() => startDueReview(item)}>{t(item.skill === "pulse-stability" ? "Review pulse challenge" : "Review now")}</button></li>)}</ul></> : upcomingReview ? <p>{t("Next review")}: {t(skillLabels[upcomingReview.skill])} · {new Date(upcomingReview.dueAt).toLocaleDateString()}</p> : <p>{t("Unassisted results schedule skills for review. Strong scores stretch the interval; missed rhythms return sooner.")}</p>}</section>
+      <section className={styles.recommendation} aria-label={t("Spaced review schedule")}><h4>{t("Spaced review")}</h4>{dueReviews.length ? <><p>{t(`${dueReviews.length} skills are due for a short review.`)}</p><ul className={styles.reviewList}>{dueReviews.map(item => <li key={item.skill}><span>{t(skillLabels[item.skill])}</span><small>{t("Last score")}: {item.lastScore}%{item.phrase ? ` · ${t("Exact missed phrase saved")}` : ""}</small>{item.phrase ? <div className={styles.reviewNotation}><TrainerNotationView pattern={item.phrase.pattern} meter={item.phrase.meter} grouping={item.phrase.grouping} showRhythmStems /></div> : null}<button className="button-secondary" disabled={busy} onClick={() => startDueReview(item)}>{t(item.phrase ? "Practice this exact phrase" : item.skill === "pulse-stability" ? "Review pulse challenge" : "Review now")}</button></li>)}</ul></> : upcomingReview ? <p>{t("Next review")}: {t(skillLabels[upcomingReview.skill])} · {new Date(upcomingReview.dueAt).toLocaleDateString()}</p> : <p>{t("Unassisted results schedule skills for review. Strong scores stretch the interval; missed rhythms return sooner.")}</p>}</section>
       <section className={styles.recommendation} aria-label={t("Practice recommendation")}><h4>{t("Suggested focus")}</h4>{recommendation ? <><p>{t(skillLabels[recommendation.skill])} · {recommendation.average}% {t("across your recent first attempts")}</p><button className="button-secondary" disabled={busy} onClick={() => startSkillReview(recommendation.skill)}>{t(recommendation.skill === "pulse-stability" ? "Practice the pulse dropout" : "Practice this focus")} · {t(EAR_LEVELS.find(item => item.id === recommendation.level)!.label)}</button></> : <p>{t("Complete three unassisted first attempts in a skill to get a focused recommendation.")}</p>}</section>
+      <section className={styles.attemptHistory} aria-label={t("Recent attempts and practice journal")}><h4>{t("Recent attempts and rhythm journal")}</h4><p>{t("Your notation and played timing stay attached to each saved attempt. Add a private note about what you heard or want to improve.")}</p>{history.filter(item => item.patternSnapshot).slice(-8).reverse().map(item => <article key={item.id} className={styles.attemptCard}><div className={styles.attemptHeading}><strong>{item.patternSnapshot!.name}</strong><span>{item.score}% · {t(item.mode)} · {new Date(item.playedAt).toLocaleString()}</span></div><TrainerNotationView pattern={item.patternSnapshot!} meter={item.meter} grouping={item.grouping} feedback={item.errorCells?.map(mark => ({ instrument: mark.instrument, step: mark.step, review: mark.rating === "miss" ? "missed" as const : mark.rating === "extra" ? "violation" as const : mark.rating }))} attemptHits={item.playedHits?.map(hit => ({ instrument: hit.instrument, step: hit.step, rating: hit.rating, offsetMs: hit.offsetMs, ...(hit.velocity === undefined ? {} : { velocity: hit.velocity }) }))} showRhythmStems /><div className={styles.attemptActions}><button type="button" className="button-secondary" disabled={busy} onClick={() => void playHistoricalTake(item, "target")}>{t("Hear target")}</button><button type="button" className="button-secondary" disabled={busy || !item.playedHits?.length} onClick={() => void playHistoricalTake(item, "attempt")}>{t("Hear my take")}</button><button type="button" className="button-secondary" disabled={busy} onClick={() => startSavedPhraseReview({ skill: item.focus ?? item.skills?.[0] ?? "rests", dueAt: new Date().toISOString(), intervalDays: 1, streak: 0, lastScore: item.score, phrase: { pattern: item.patternSnapshot!, meter: item.meter ?? "4/4", feel: item.feel ?? "straight", ...(item.grouping ? { grouping: item.grouping } : {}), bpm: item.bpm ?? item.patternSnapshot!.defaultBpm } })}>{t("Practice this notation")}</button></div><label className={styles.journalField}>{t("Private practice note")}<textarea rows={2} maxLength={500} value={journalDrafts[item.id] ?? item.journalNote ?? ""} onChange={event => setJournalDrafts(current => ({ ...current, [item.id]: event.target.value }))} placeholder={t("What did you notice? What will you listen for next time?")} /></label><button type="button" className="button-secondary" disabled={busy} onClick={() => saveJournalNote(item.id)}>{t("Save note")}</button></article>)}{!history.some(item => item.patternSnapshot) ? <p>{t("Saved notation reviews will appear here after your next rhythm exercise.")}</p> : null}</section>
       <p>{history.length} {t("saved attempts on this learner profile")}</p><p>{t("Ear training stays separate from Trainer mastery. Data is saved locally, included in full local backups, and included in optional private learner sync when enabled.")}</p>
       {history.length ? <button className="button-secondary" onClick={() => { if (window.confirm(t("Clear ear training history for this learner?"))) { try { localStorage.removeItem(storageKey); localStorage.removeItem(reviewStorageKey); localStorage.removeItem(planStorageKey); historyRef.current = []; setHistory([]); setReviewSchedule([]); setPlanScores(null); setPlanSettings(null); setMixedSkillQueue([]); setPlacementScores([]); window.dispatchEvent(new Event("drum-hero:ear-training-change")); } catch { setMessage(t("History could not be cleared.")); } } }}>{t("Clear ear training history")}</button> : null}
     </aside>
@@ -2341,7 +2414,7 @@ function EarTrainingSession({ profileId }: { profileId: string }) {
         <button className="button-secondary" onClick={() => setImportedPack(null)}>{t("Cancel import")}</button>
       </section> : null}
       {challengePacks.length ? <ul className={styles.packList}>{challengePacks.map(pack => <li key={pack.id}>
-        <div><strong>{pack.name}</strong><small>{pack.items.length} {t("rhythms")} · {new Date(pack.createdAt).toLocaleDateString()}</small><small>{pack.items.map(item => item.pattern.name).join(" · ")}</small>{pack.assignment ? <><small>{t("Assigned to")}: {pack.assignment.learnerName} · {t("Due")}: {new Date(pack.assignment.dueAt).toLocaleDateString()}</small>{teacherReports.some(report => report.assignmentId === pack.assignment?.id) ? <small>{t("Learner report received")}</small> : null}</> : null}</div>
+        <div><strong>{pack.name}</strong><small>{pack.items.length} {t("ordered lesson steps")} · {new Date(pack.createdAt).toLocaleDateString()}</small><small>{pack.items.map(item => item.pattern.name).join(" · ")}</small>{pack.assignment ? <><small>{t("Assigned to")}: {pack.assignment.learnerName} · {t("Due")}: {new Date(pack.assignment.dueAt).toLocaleDateString()}</small>{teacherReports.some(report => report.assignmentId === pack.assignment?.id) ? <small>{t("Learner report received")}</small> : null}</> : null}<details className={styles.sequenceEditor}><summary>{t("Add teacher cues to lesson steps")}</summary><p>{t("Each cue travels with the notation when you export or assign this sequence.")}</p><ol>{pack.items.map((item, index) => <li key={item.id}><strong>{index + 1}. {item.pattern.name}</strong><label>{t("Step teaching cue")}<textarea rows={2} maxLength={400} value={item.stepNote ?? ""} onChange={event => updateChallengeStepNote(pack.id, item.id, event.target.value)} placeholder={t("What should the learner listen for in this step?")} /></label></li>)}</ol></details></div>
         <div className={styles.packActions}><button className="button-secondary" disabled={!challengePacksReady || busy} onClick={() => startChallengePack(pack)}>{t("Practice pack")}</button><button className="button-secondary" disabled={!challengePacksReady} onClick={() => exportChallengePack(pack)}>{t("Export JSON")}</button><button className="button-secondary" disabled={!challengePacksReady} onClick={() => { setAssignmentPackId(pack.id); setPackMessage(""); }}>{t("Assign to learner")}</button>{pack.assignment ? <button className="button-secondary" disabled={!challengePacksReady} onClick={() => exportLearnerReport(pack)}>{t("Export learner report")}</button> : null}<button className="button-secondary" disabled={!challengePacksReady} onClick={() => { if (!window.confirm(t(`Delete the ${pack.name} challenge pack?`))) return; for (const item of pack.items) if (item.sourceAudio) void deleteEarSourceAudio(item.sourceAudio.id).catch(() => undefined); setChallengePacks(current => current.filter(item => item.id !== pack.id)); if (activeChallenge?.packId === pack.id) { setActiveChallenge(null); setSourceAudioRef(null); } }}>{t("Delete pack")}</button></div>
       </li>)}</ul> : <p>{t("Your saved challenge packs will appear here.")}</p>}
       {selectedAssignmentPack ? <section className={styles.packPreview} aria-label={t("Create teacher assignment")}><h4>{t("Assign rhythm pack")}: {selectedAssignmentPack.name}</h4><p>{t("Create a portable assignment file with the pack, learner name, and due date. The learner can send back a score report file.")}</p><div className={styles.builderControls}><label>{t("Learner name")}<input type="text" maxLength={60} value={assignmentLearnerName} onChange={event => setAssignmentLearnerName(event.target.value)} /></label><label>{t("Due date")}<input type="date" min={localDayKey()} value={assignmentDueAt} onChange={event => setAssignmentDueAt(event.target.value)} /><small>{t("Leave blank to set the due date one week from today.")}</small></label><button className="button" disabled={!assignmentLearnerName.trim()} onClick={() => exportTeacherAssignment(selectedAssignmentPack)}>{t("Export assignment file")}</button><button className="button-secondary" onClick={() => setAssignmentPackId("")}>{t("Cancel")}</button></div></section> : null}

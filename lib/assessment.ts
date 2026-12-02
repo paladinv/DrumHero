@@ -1,7 +1,7 @@
 import source from '@/shared/assessment-v1.json';
 import { scoreEarAttempt } from './ear-training';
 import { patterns } from './curriculum';
-import type { Instrument, PatternHit, PracticePattern } from './types';
+import type { PatternHit, PracticePattern, TrainerVoice } from './types';
 import type { TrainerRound } from './trainer';
 
 export type AssessmentInput = 'keyboard' | 'touch' | 'midi';
@@ -17,7 +17,7 @@ export const ASSESSMENT_EVENT = 'drum-hero:assessment-change';
 export const ASSESSMENT_DRAFT_KEY = 'drum-hero:assessment-draft:v1';
 export const ASSESSMENT_DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const assessmentDomains: AssessmentDomain[] = ['pulse', 'subdivisions', 'coordination'];
-export type AssessmentHit = { instrument: Instrument; atMs: number; velocity?: number };
+export type AssessmentHit = { instrument: TrainerVoice; atMs: number; velocity?: number };
 export type AssessmentAttempt = { probeId: string; variant?: number; score: number; accuracy: number; meanAbsoluteMs: number | null; meanOffsetMs?: number | null; timingSpreadMs?: number | null; clickOnMeanAbsoluteMs?: number | null; clickOffMeanAbsoluteMs?: number | null; dropoutDriftMs?: number | null; misses: number; extras: number; dynamicsContrast: number | null; passed: boolean };
 export type AssessmentTempoAttempt = { bpm: number; score: number; accuracy: number; meanAbsoluteMs?: number | null; meanOffsetMs?: number | null; passed: boolean };
 export type AssessmentEducatorComparison = { teacherEstimatedLevel: { pulse: number | null | undefined; subdivisions: number | null | undefined; coordination: number | null | undefined; reading: number | null | undefined }; recommendedLessonFits?: boolean | null; disagreementNotes: string; pilotCode?: string };

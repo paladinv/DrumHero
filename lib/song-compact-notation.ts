@@ -1,6 +1,7 @@
 import { drawNotationPage,notationGeometry,notationStaffPosition,DEFAULT_NOTATION_OPTIONS,type NotationOptions,type NotationView } from './song-builder-notation';
 import type { ArrangementBar } from './song-builder';
 import type { AttemptEventTiming, AttemptExtraTiming, DrumSong } from './song-library';
+import type { SongInstrument } from './types';
 export type CompactMeasure={barIndex:number;x:number;y:number;width:number;height:number;hitStart?:number;hitWidth?:number};
 export function compactNotation(song:DrumSong,bars:ArrangementBar[],view:NotationView,page:number,cursor?:{barIndex:number;fraction:number},options:NotationOptions=DEFAULT_NOTATION_OPTIONS,review?:{events?:AttemptEventTiming[];extras?:AttemptExtraTiming[]}){
  const source=drawNotationPage(song,bars,view,page,undefined,options),geometry=notationGeometry(bars,page,options),rows=[...new Set(geometry.map(rect=>rect.y))];
@@ -50,7 +51,7 @@ export function compactFocusedNotation(song:DrumSong,bars:ArrangementBar[],barIn
    if(hit.ghost){c.font='10px Arial';c.fillText('( )',x-7,y+8);}
   }
  }else{
-  const active=[...new Set(bar.hits.map(hit=>hit.instrument))],lanes=active.length?active:['kick','snare','hihat'];
+  const active=[...new Set(bar.hits.map(hit=>hit.instrument))],lanes:SongInstrument[]=active.length?active:['kick','snare','hihat'];
   const rowGap=Math.min(34,190/lanes.length),startY=70;
   lanes.forEach((voice,index)=>{const y=startY+index*rowGap;c.strokeStyle='#d7d1c7';c.lineWidth=1;c.beginPath();c.moveTo(left,y);c.lineTo(right,y);c.stroke();c.fillStyle='#50534c';c.font='bold 10px Arial';c.fillText(song.voiceLabels?.[voice]??voice,18,y+3,Math.max(20,left-21));
    bar.hits.filter(hit=>hit.instrument===voice).forEach(hit=>{const x=xAt(hit.beat);c.beginPath();c.arc(x,y,4,0,Math.PI*2);if(hit.ghost)c.stroke();else c.fill();if(hit.accent){c.font='bold 11px Arial';c.fillText('>',x-3,y-7);}});

@@ -3,14 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { IMPROVISATION_METERS, improvisationPhraseSettings, meterParts, playerPhraseStart, stepDuration, type ImprovisationHit, type ImprovisationMotifTask, type ImprovisationTake } from "@/lib/improvisation";
 import { learnerStorageKey } from "@/lib/learner-profiles";
-import type { Instrument } from "@/lib/types";
+import { TRAINER_VOICES, type TrainerVoice } from "@/lib/types";
 import { useLocalization } from "./LocalizationProvider";
 import styles from "./ImprovisationStudio.module.css";
 
 export const IMPROVISATION_MOTIFS_KEY = "drum-hero:improvisation-motifs:v1";
-type Motif = { id: string; name: string; meter: ImprovisationMotifTask["meter"]; bars: ImprovisationMotifTask["bars"]; hits: Array<{ step: number; instrument: Instrument }> };
+type Motif = { id: string; name: string; meter: ImprovisationMotifTask["meter"]; bars: ImprovisationMotifTask["bars"]; hits: Array<{ step: number; instrument: TrainerVoice }> };
 export type SavedImprovisationMotif = ImprovisationMotifTask & { id: string };
-const voices: Instrument[] = ["kick", "snare", "hihat", "tom", "crash"];
+const voices: readonly TrainerVoice[] = TRAINER_VOICES;
 
 function readMotifs(raw: string | null): Motif[] {
   try {

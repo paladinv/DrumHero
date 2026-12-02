@@ -6,6 +6,7 @@ import type { User } from "@supabase/supabase-js";
 import { getSongCloudClient, songCloudConfigured } from "@/lib/song-cloud";
 import { EAR_HISTORY_KEY, parseEarHistory } from "@/lib/ear-training";
 import { learnerProfileIdFromBrowser, learnerStorageKey } from "@/lib/learner-profiles";
+import { EarTrainingClassroomLive } from "@/components/EarTrainingClassroomLive";
 
 type Classroom = { id: string; name: string; owner_id: string; created_at: string };
 type Member = { classroom_id: string; user_id: string; display_name: string; joined_at: string };
@@ -303,7 +304,7 @@ export function TeacherClassroomGroups() {
 
   return <details ref={classroomPanel} className="teacher-classroom-groups" onToggle={(event) => { classroomPanelOpen.current = event.currentTarget.open; }}>
     <summary>Shared classrooms and assignments</summary>
-    <p>Sign in with the account panel on this Progress page to create or join a classroom. Only classroom names, assignment titles, due dates, member display names, and short completion notes are shared. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
+    <p>Sign in with the account panel on this Progress page to create or join a classroom. Only classroom names, assignment titles, due dates, member display names, and short completion notes are shared. Live rhythm rooms temporarily share connected member display names and a teacher-selected lesson cue with classroom members. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
     {user ? <>
       <p>Signed in as {user.email ?? "your account"}. Your classroom access is tied to this account.</p>
       <div className="teacher-classroom-forms">
@@ -332,6 +333,7 @@ export function TeacherClassroomGroups() {
           <div className="teacher-classroom-heading"><div><h3>{classroom.name}</h3><p>{isOwner ? `Teacher · ${roomMembers.length} learner${roomMembers.length === 1 ? "" : "s"}` : `Learner · ${ownMembership?.display_name ?? "member"}`}</p></div>
             {isOwner ? <div className="teacher-classroom-actions"><button type="button" onClick={() => void rotateInvite(classroom)} disabled={busy}>Create new invite code</button><button type="button" className="button-secondary" onClick={() => void deleteClassroom(classroom)} disabled={busy}>Delete classroom</button></div> : <button type="button" className="button-secondary" onClick={() => void leaveClassroom(classroom)} disabled={busy}>Leave classroom</button>}
           </div>
+          <EarTrainingClassroomLive classroomId={classroom.id} />
           {inviteForRoom && <p>The invite code is displayed above. Rotating the code invalidates the old one.</p>}
           {isOwner && <>
             <details className="teacher-classroom-members"><summary>Learners · {roomMembers.length}</summary>{roomMembers.length ? <ul>{roomMembers.map((member) => <li key={member.user_id}><span>{member.display_name}</span><button type="button" className="button-secondary" onClick={() => void removeMember(classroom, member)} disabled={busy}>Remove</button></li>)}</ul> : <p>No learners have joined.</p>}</details>

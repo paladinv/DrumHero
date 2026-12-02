@@ -15,6 +15,31 @@ export const LEGACY_PROGRESS_TRANSFER_FORMAT = "drum-hero-progress-transfer-v1";
 export const PROGRESS_TRANSFER_MAX_BYTES = 32 * 1024 * 1024;
 
 export type PortableLessonCompletion = { id: string; completedAt?: string };
+export type PortableLearningPattern = {
+  id: string;
+  name: string;
+  level?: string;
+  description?: string;
+  beats: number;
+  subdivision: number;
+  defaultBpm: number;
+  meter: string;
+  hits: Array<{ step: number; instrument: string; accent?: boolean }>;
+  feel?: string;
+  bars?: number;
+  style?: string;
+  complexity?: number;
+  grouping?: number[];
+};
+export type PortableEarTrainingPack = { id: string; name: string; createdAt?: string; items: PortableLearningPattern[] };
+export type PortableBarSetlist = {
+  id: string;
+  name: string;
+  createdAt?: string;
+  updatedAt?: string;
+  notes?: string;
+  entries: Array<{ id: string; songId: string; sectionId: string; partId: string; bar: number; bpm: number; repetitions: number; breakSeconds?: number; countInBeats?: number; note?: string }>;
+};
 export type PortableProgressTransfer = {
   application: "Drum Hero";
   format: typeof PROGRESS_TRANSFER_FORMAT | typeof LEGACY_PROGRESS_TRANSFER_FORMAT;
@@ -30,6 +55,8 @@ export type PortableProgressTransfer = {
   customGrooves?: Groove[];
   trainerPractice?: TrainerPortableData;
   earTraining?: EarResult[];
+  earTrainingPacks?: PortableEarTrainingPack[];
+  setlists?: PortableBarSetlist[];
   sightReading?: { attempts: SightAttempt[]; goal?: SightGoal; templates?: SightCustomTemplate[] };
 };
 
@@ -45,7 +72,7 @@ const isDate = (value: unknown): value is string => typeof value === "string" &&
 export function createProgressTransfer(
   progress: ProgressState,
   exportedAt = new Date().toISOString(),
-  extras: { guidedPracticeSession?: DailyPracticeSession | null; weeklyGoal?: WeeklyGoal; personalSongs?: DrumSong[]; customGrooves?: Groove[]; trainerPractice?: TrainerPortableData; earTraining?: EarResult[]; sightReading?: PortableProgressTransfer["sightReading"] } = {}
+  extras: { guidedPracticeSession?: DailyPracticeSession | null; weeklyGoal?: WeeklyGoal; personalSongs?: DrumSong[]; customGrooves?: Groove[]; trainerPractice?: TrainerPortableData; earTraining?: EarResult[]; earTrainingPacks?: PortableEarTrainingPack[]; setlists?: PortableBarSetlist[]; sightReading?: PortableProgressTransfer["sightReading"] } = {}
 ): PortableProgressTransfer {
   const transfer: PortableProgressTransfer = {
     application: "Drum Hero",
@@ -63,6 +90,8 @@ export function createProgressTransfer(
   if (extras.customGrooves?.length) transfer.customGrooves = extras.customGrooves.slice(0, 100);
   if (extras.trainerPractice) transfer.trainerPractice = extras.trainerPractice;
   if (extras.earTraining?.length) transfer.earTraining = extras.earTraining.slice(-100);
+  if (extras.earTrainingPacks?.length) transfer.earTrainingPacks = extras.earTrainingPacks.slice(-100);
+  if (extras.setlists?.length) transfer.setlists = extras.setlists.slice(-100);
   if (extras.sightReading) transfer.sightReading = { attempts: extras.sightReading.attempts.slice(-100), ...(extras.sightReading.goal ? { goal: extras.sightReading.goal } : {}), ...(extras.sightReading.templates?.length ? { templates: extras.sightReading.templates.slice(-40) } : {}) };
   return transfer;
 }
@@ -118,6 +147,12 @@ export function parseProgressTransfer(raw: string): PortableProgressTransfer {
   }
   const earTraining = value.earTraining === undefined ? undefined : parsePortableEarHistory(value.earTraining);
   if (value.earTraining !== undefined && !earTraining) throw new Error("The learning archive contains invalid ear-training history.");
+  if (value.earTrainingPacks !== undefined && (!Array.isArray(value.earTrainingPacks) || value.earTrainingPacks.length > 100 || !isPortableEarTrainingPacks(value.earTrainingPacks))) {
+    throw new Error("The learning archive contains invalid ear-training packs.");
+  }
+  if (value.setlists !== undefined && (!Array.isArray(value.setlists) || value.setlists.length > 100 || !isPortableBarSetlists(value.setlists))) {
+    throw new Error("The learning archive contains invalid notation-bar setlists.");
+  }
   let sightReading: PortableProgressTransfer["sightReading"];
   if (value.sightReading !== undefined) {
     const rawSight = value.sightReading;
@@ -149,8 +184,62 @@ export function parseProgressTransfer(raw: string): PortableProgressTransfer {
     customGrooves: value.customGrooves === undefined ? undefined : parseCustomGrooves(JSON.stringify(value.customGrooves)),
     trainerPractice,
     earTraining,
+    earTrainingPacks: value.earTrainingPacks,
+    setlists: value.setlists,
     sightReading
   } as PortableProgressTransfer;
+}
+
+const PORTABLE_DRUM_VOICES = new Set(["kick", "snare", "hihat", "openhat", "ride", "rimshot", "tom", "crash", "cowbell", "shaker", "tambourine", ...Array.from({ length: 8 }, (_, index) => `custom${index + 1}`)]);
+function isPortableEarTrainingPacks(value: unknown[]): value is PortableEarTrainingPack[] {
+  const ids = new Set<string>();
+  return value.every((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const pack = raw as Partial<PortableEarTrainingPack>;
+    if (typeof pack.id !== "string" || !pack.id || pack.id.length > 120 || ids.has(pack.id) || typeof pack.name !== "string" || !pack.name.trim() || pack.name.length > 80 ||
+        (pack.createdAt !== undefined && !isDate(pack.createdAt)) || !Array.isArray(pack.items) || pack.items.length < 2 || pack.items.length > 12) return false;
+    ids.add(pack.id);
+    const patternIds = new Set<string>();
+    return pack.items.every((item) => {
+      if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id || item.id.length > 160 || patternIds.has(item.id) ||
+          typeof item.name !== "string" || !item.name.trim() || item.name.length > 120 || !Number.isFinite(item.beats) || item.beats < 0.5 || item.beats > 32 || item.beats * 2 % 1 !== 0 ||
+          !Number.isInteger(item.subdivision) || item.subdivision < 4 || item.subdivision > 240 || item.subdivision % 4 !== 0 || item.beats * item.subdivision / 4 % 1 !== 0 ||
+          !Number.isInteger(item.defaultBpm) || item.defaultBpm < 40 || item.defaultBpm > 200 || typeof item.meter !== "string" || !item.meter || item.meter.length > 12 || !Array.isArray(item.hits) || item.hits.length > 2048 ||
+          item.hits.some(hit => !hit || !Number.isInteger(hit.step) || hit.step < 0 || hit.step >= item.beats * item.subdivision / 4 || !PORTABLE_DRUM_VOICES.has(hit.instrument) || (hit.accent !== undefined && typeof hit.accent !== "boolean"))) return false;
+      patternIds.add(item.id);
+      return true;
+    });
+  });
+}
+
+export function parsePortableEarTrainingPacks(value: unknown): PortableEarTrainingPack[] | null {
+  return Array.isArray(value) && value.length <= 100 && isPortableEarTrainingPacks(value) ? value : null;
+}
+
+function isPortableBarSetlists(value: unknown[]): value is PortableBarSetlist[] {
+  const ids = new Set<string>();
+  return value.every((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const setlist = raw as Partial<PortableBarSetlist>;
+    if (typeof setlist.id !== "string" || !setlist.id || setlist.id.length > 120 || ids.has(setlist.id) || typeof setlist.name !== "string" || !setlist.name.trim() || setlist.name.length > 80 ||
+        (setlist.createdAt !== undefined && !isDate(setlist.createdAt)) || (setlist.updatedAt !== undefined && !isDate(setlist.updatedAt)) || (setlist.notes !== undefined && (typeof setlist.notes !== "string" || setlist.notes.length > 2000)) || !Array.isArray(setlist.entries) || setlist.entries.length > 100) return false;
+    ids.add(setlist.id);
+    const entryIds = new Set<string>();
+    return setlist.entries.every(entry => {
+      if (!entry || typeof entry.id !== "string" || !entry.id || entry.id.length > 120 || entryIds.has(entry.id) || typeof entry.songId !== "string" || !entry.songId || entry.songId.length > 160 ||
+          typeof entry.sectionId !== "string" || !entry.sectionId || entry.sectionId.length > 160 || typeof entry.partId !== "string" || !entry.partId || entry.partId.length > 160 ||
+          !Number.isInteger(entry.bar) || entry.bar < 0 || entry.bar > 63 || !Number.isInteger(entry.bpm) || entry.bpm < 40 || entry.bpm > 200 || ![1, 2, 4, 8, 16].includes(entry.repetitions) ||
+          (entry.breakSeconds !== undefined && (!Number.isFinite(entry.breakSeconds) || entry.breakSeconds < 0 || entry.breakSeconds > 3600)) ||
+          (entry.countInBeats !== undefined && (!Number.isInteger(entry.countInBeats) || entry.countInBeats < 0 || entry.countInBeats > 16)) ||
+          (entry.note !== undefined && (typeof entry.note !== "string" || entry.note.length > 500))) return false;
+      entryIds.add(entry.id);
+      return true;
+    });
+  });
+}
+
+export function parsePortableBarSetlists(value: unknown): PortableBarSetlist[] | null {
+  return Array.isArray(value) && value.length <= 100 && isPortableBarSetlists(value) ? value : null;
 }
 
 export function mergeProgressTransfer(current: ProgressState, transfer: PortableProgressTransfer): ProgressTransferMerge {

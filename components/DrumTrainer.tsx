@@ -1828,7 +1828,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     setTransferSourcePatternId(null);
     setPracticePlan(null); setActiveSetlistId(""); setTimingDrillFocus(null); setPatternId(next.id); setVariationId("base");
     setFillPatternId(nextFills[0]?.id ?? ""); if (!canUseFillPractice(next)) setFillPractice(false);
-    setBpm(next.defaultBpm); audioVoiceRef.current = next.hits[0]?.instrument ?? "snare"; setAudioVoice(audioVoiceRef.current); reset();
+    setBpm(next.defaultBpm); audioVoiceRef.current = trainerVoiceToKitInstrument(next.hits[0]?.instrument ?? "snare"); setAudioVoice(audioVoiceRef.current); reset();
   }, [availablePatterns, reset, setBpm, setPracticePlan]);
   const chooseRudiment = useCallback((id: string, targetBpm?: number) => {
     const next = TRAINER_RUDIMENTS.find(item => item.id === id);

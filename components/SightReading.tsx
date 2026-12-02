@@ -5,6 +5,7 @@ import { createDrumAudio, type DrumAudio, type TrainerClickSound } from '@/lib/a
 import { compactNotation, type CompactMeasure } from '@/lib/song-compact-notation';
 import { allSongs, readActiveSongLibrary, songPartPattern, type AttemptEventTiming, type AttemptExtraTiming, type DrumSong } from '@/lib/song-library';
 import { defaultTrainerDeviceProfile, getTrainerDeviceProfile, normalizeMidiPadVelocity, parseTrainerState, trainerStorageKey } from '@/lib/trainer';
+import { trainerVoiceToKitInstrument } from '@/lib/types';
 import { classifyDrumAudio, classifyDrumFeatures, createDrumOnsetState, drumSpectrumFeatures, isFreshDrumOnset } from '@/lib/trainer-audio';
 import { learnerStorageKey } from '@/lib/learner-profiles';
 import { adaptiveSightPreviewSeconds, adaptiveSightSettings, assignSightSticking, buildSightGoalPath, createSightBarDrill, createSightErrorDrill, createSightExerciseFromPattern, createSightExerciseFromTemplate, createSightRangeDrill, createSightPhrasePack, importSightPhrasePack, DEFAULT_SIGHT_SETTINGS, isSightVoice, leastPracticedSightSettings, SIGHT_GOAL_KEY, SIGHT_HISTORY_CHANGED_EVENT, SIGHT_HISTORY_KEY, SIGHT_LEARNING_PATH, SIGHT_LIBRARY_CHANGED_EVENT, SIGHT_SEEN_KEY, SIGHT_TEMPLATES_KEY, SIGHT_VOICES, describeSightExercise, generateFreshSightExercise, generateSightExercise, matchingSightGoalAttempts, nextSightLearningPathStep, normalizeSightSettings, parseSightFingerprints, parseSightGoal, parseSightHistory, parseSightTemplates, recentSightFingerprints, recommendSightSettings, scoreSightAttempt, sightArticulationVoice, sightBarBeatStarts, sightBarBpm, sightBarStarts, sightBarSteps, sightBarsForDuration, sightBeatAtTime, sightBeatBar, sightClassification, sightDuration, sightExerciseMeters, sightFingerprint, sightMeterBeats, sightMeterDenominator, sightMeterGrouping, sightMeterGroupStarts, sightMeterNumerator, sightMeters, sightNotationBars, sightStepBar, sightStepLocal, sightTimeAtBeat, sightTimeAtStep, sightTotalBeats, sightTotalSteps, sightVarietySummary, sightVoiceScores, weakestSightBar, type SightAttempt, type SightCountSubdivision, type SightCustomTemplate, type SightExercise, type SightGoal, type SightHit, type SightInput, type SightPhase, type SightRudiment, type SightRhythmFocus, type SightSettings, type SightSourcePattern, type SightStyle } from '@/lib/sight-reading';
@@ -152,7 +153,7 @@ function ReadingSession({ profileId }: { profileId: string }) {
   const [repertoireSources, setRepertoireSources] = useState<SightRepertoireOption[]>([]);
   const [repertoireId, setRepertoireId] = useState('');
   const [sightTemplates, setSightTemplates] = useState<SightCustomTemplate[]>([]);
-  const [templateDraft, setTemplateDraft] = useState<Array<{ step: number; instrument: typeof SIGHT_VOICES[number]; accent?: boolean }>>([]);
+  const [templateDraft, setTemplateDraft] = useState<Array<{ step: number; instrument: SightHit["instrument"]; accent?: boolean }>>([]);
   const [templateBars, setTemplateBars] = useState<1 | 2 | 4>(1);
   const [templateName, setTemplateName] = useState('My reading phrase');
   const [templateAccent, setTemplateAccent] = useState(false);
@@ -461,12 +462,12 @@ function ReadingSession({ profileId }: { profileId: string }) {
     document.addEventListener('visibilitychange', interrupt);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', interrupt); stop(); stopSightAudio(); midi.current?.inputs.forEach(input => { input.onmidimessage = null; }); if (midi.current) midi.current.onstatechange = null; };
   }, [historyKey, goalKey, templatesKey, stop, stopSightAudio, cancel, sharedAssignment]);
-  const hit = useCallback((instrument: typeof SIGHT_VOICES[number], input: SightInput, at = performance.now(), midiArticulation?: NonNullable<SightHit['midiArticulation']>, velocity?: number, sticking?: SightHit['sticking']) => {
+  const hit = useCallback((instrument: SightHit["instrument"], input: SightInput, at = performance.now(), midiArticulation?: NonNullable<SightHit['midiArticulation']>, velocity?: number, sticking?: SightHit['sticking']) => {
     const round = capture.current;
     if (!round || input !== source || at < round.start - 100 || at > round.end + 100) return;
     if (round.hits.length >= 10000) return;
     round.hits.push({ instrument, atMs: at - round.start - round.correction, ...(midiArticulation ? { midiArticulation } : {}), ...(settings.dynamicsFocus && velocity !== undefined ? { velocity } : {}), ...(sticking ? { sticking } : {}) });
-    if (input !== 'audio-voices') audio.current?.hit(instrument);
+    if (input !== 'audio-voices') audio.current?.hit(trainerVoiceToKitInstrument(instrument));
     if (liveFeedback && practicePass.current && exercise) {
       const last = scoreSightAttempt(exercise, round.hits, source === 'keyboard' || source === 'touch').rated.filter(item => item.atMs !== undefined && item.rating !== 'miss').at(-1);
       setLiveHitMessage(!last || last.rating === 'extra' ? `Extra ${instrument}` : `${instrument} · ${Math.abs(last.offsetMs ?? 0)} ms ${last.offsetMs === 0 ? 'on time' : (last.offsetMs ?? 0) < 0 ? 'early' : 'late'}`);

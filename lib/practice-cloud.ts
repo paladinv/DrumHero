@@ -12,8 +12,10 @@ export type PracticeCloudData = { version: 1; progress: ProgressState; trainer: 
 export function parseEarPracticeCloudData(raw: unknown): EarPracticeCloudData | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const value = raw as Partial<EarPracticeCloudData>;
+  const history = parseEarHistory(JSON.stringify({ version: 1, results: Array.isArray(value.history) ? value.history : [] }))
+    .map(({ playedHits: _playedHits, journalNote: _journalNote, ...summary }) => summary);
   return {
-    history: parseEarHistory(JSON.stringify({ version: 1, results: Array.isArray(value.history) ? value.history : [] })),
+    history,
     reviewSchedule: parseEarReviewSchedule(JSON.stringify(Array.isArray(value.reviewSchedule) ? value.reviewSchedule : [])),
     challengePacks: parseEarChallengePacks(JSON.stringify({ version: 1, packs: Array.isArray(value.challengePacks) ? value.challengePacks : [] })),
   };

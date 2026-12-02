@@ -1,6 +1,6 @@
 import { createCustomGrooveId } from "./custom-grooves";
 import { previewMidiImport, type MidiImportPreview } from "./song-builder-import";
-import { TRAINER_VOICES, type Groove, type TrainerVoice, type PracticePattern, type RatedHit } from "./types";
+import { TRAINER_VOICES, type Groove, type TrainerVoice, type PatternHit, type PracticePattern, type RatedHit } from "./types";
 import type { TrainerRound } from "./trainer";
 
 const DEFAULT_NOTE_MAP: Record<number, TrainerVoice | null> = {

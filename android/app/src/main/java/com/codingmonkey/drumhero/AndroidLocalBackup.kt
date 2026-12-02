@@ -43,7 +43,10 @@ internal fun writeAndroidLocalBackup(
     require(recordings.size <= 100) { "This device has too many saved takes for one backup." }
     val manifest = JSONObject().put("format", FULL_BACKUP_FORMAT).put("version", 1).put("exportedAt", androidNow())
     val trainerFavorites = try {
-        JSONArray(context.getSharedPreferences("trainer_pattern_preferences", Context.MODE_PRIVATE).getString("favorites", "[]") ?: "[]")
+        val preferences = context.getSharedPreferences("trainer_pattern_preferences", Context.MODE_PRIVATE)
+        val favorites = preferences.getString(androidTrainerFavoritesKey(progressStore.profileId), null)
+            ?: if (progressStore.profileId == "default") preferences.getString("favorites", "[]") else "[]"
+        JSONArray(favorites ?: "[]")
     } catch (_: Exception) { JSONArray() }
     val reminder = readLocalPracticeReminder(context)
     manifest.put("settings", JSONObject()
@@ -182,7 +185,7 @@ internal fun restoreAndroidLocalBackup(context: Context, store: DrumProgressStor
     }
     val favorites = review.settings.optJSONArray("trainerFavoriteIds") ?: JSONArray()
     context.getSharedPreferences("trainer_pattern_preferences", Context.MODE_PRIVATE).edit()
-        .putString("favorites", favorites.toString())
+        .putString(androidTrainerFavoritesKey(store.profileId), favorites.toString())
         .apply()
     val reminder = review.settings.optJSONObject("practiceReminder")
     if (reminder != null) {

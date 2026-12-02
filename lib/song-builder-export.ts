@@ -107,10 +107,16 @@ export function arrangementMidi(bars: ArrangementBar[], title: string, noteMap: 
       conductor.push({ tick: barTick, priority: -2, bytes: [0xff, 0x58, 0x04, numerator & 0xff, exponent, 24, 8] });
       previousMeter = bar.meter;
     }
-    const markerText = [bar.sectionBar===0?`Section: ${bar.sectionName}`:"",bar.marker, bar.rehearsalCue ? `Cue: ${bar.rehearsalCue}` : "", bar.endingPass ? `Ending ${bar.endingPass}` : ""].filter(Boolean).join(" · ");
+    const markerText = [bar.sectionBar===0?`Section: ${bar.sectionName}`:"",bar.marker, bar.rehearsalCue&&!bar.rehearsalCues?.length ? `Cue: ${bar.rehearsalCue}` : "", bar.endingPass ? `Ending ${bar.endingPass}` : ""].filter(Boolean).join(" · ");
     if (markerText) {
       const markerBytes = [...new TextEncoder().encode(markerText.slice(0, 100))];
       conductor.push({ tick: barTick, priority: -1, bytes: [0xff, 0x06, ...variableLength(markerBytes.length), ...markerBytes] });
+    }
+    for(const cue of bar.rehearsalCues??[]){
+      const label=cue.kind==='chord'?'Chord':cue.kind==='lyric'?'Lyric':'Band';
+      const cueText=`Cue: ${label}${(cue.beat??0)>0?` · beat ${(cue.beat??0)+1}`:""}: ${cue.text}`;
+      const cueBytes=[...new TextEncoder().encode(cueText.slice(0,100))];
+      conductor.push({tick:barTick+Math.max(0,Math.round((cue.beat??0)*480)),priority:-1,bytes:[0xff,0x06,...variableLength(cueBytes.length),...cueBytes]});
     }
     for(const point of bar.arrangementAutomation??[]){
       const barBeatStart=bar.arrangementBeatStart??absoluteBeat;

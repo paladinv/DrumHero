@@ -36,6 +36,7 @@ function loadModule(relativePath) {
 const curriculum = loadModule("lib/curriculum.ts");
 const guides = loadModule("lib/lesson-guides.ts");
 const songLibrary = loadModule("lib/song-library.ts");
+const mobileSongExamples = songLibrary.examples.slice(0, 8);
 const localization = loadModule("lib/locales.ts");
 const teachingContent = loadModule("lib/teaching-content-locales.ts");
 const translations = JSON.parse(JSON.stringify(localization.catalogs));
@@ -50,7 +51,7 @@ const content = {
   lessonGuides: guides.lessonGuides,
   rudiments: curriculum.rudiments,
   grooves: curriculum.grooves,
-  songs: songLibrary.examples.map((song) => ({
+  songs: mobileSongExamples.map((song) => ({
     id: song.id,
     title: song.title,
     artist: song.artist,

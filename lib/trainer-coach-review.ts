@@ -150,7 +150,7 @@ export function parseCoachFeedback(raw: string): CoachFeedback {
         (comment.location !== undefined && (!comment.location || !Number.isInteger(comment.location.bar) || comment.location.bar < 1 || comment.location.bar > 4096 ||
           !Number.isFinite(comment.location.beat) || comment.location.beat < 1 || comment.location.beat > 16 ||
           (comment.location.step !== undefined && (!Number.isInteger(comment.location.step) || comment.location.step < 0 || comment.location.step > 512)) ||
-          (comment.location.voice !== undefined && !TRAINER_VOICES.includes(comment.location.voice)))) {
+          (comment.location.voice !== undefined && !TRAINER_VOICES.includes(comment.location.voice))))) {
       throw new Error("The coach response contains an invalid time-coded comment.");
     }
     commentIds.add(comment.id);

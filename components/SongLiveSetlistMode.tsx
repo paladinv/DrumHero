@@ -9,7 +9,7 @@ const outcomes: Array<{ id: SetlistRunOutcome; label: string }> = [
   { id: "solid", label: "Solid" }, { id: "wobbly", label: "Wobbly" }, { id: "retry", label: "Needs another run" }, { id: "skipped", label: "Skipped" }
 ];
 
-export function SongLiveSetlistMode({ state, songs, setlist, save, onPractice }: { state: SongLibraryState; songs: DrumSong[]; setlist: Setlist; save: (state: SongLibraryState | ((current: SongLibraryState) => SongLibraryState)) => void; onPractice?: (songId: string, sectionId?: string, partId?: string) => void }) {
+export function SongLiveSetlistMode({ state, songs, setlist, save, onPractice }: { state: SongLibraryState; songs: DrumSong[]; setlist: Setlist; save: (state: SongLibraryState | ((current: SongLibraryState) => SongLibraryState)) => void; onPractice?: (songId: string, sectionId?: string, partId?: string, bar?: number) => void }) {
   const entries = useMemo(() => setlistEntries(setlist), [setlist]);
   const [open, setOpen] = useState(false);
   const [runId, setRunId] = useState("");
@@ -46,7 +46,7 @@ export function SongLiveSetlistMode({ state, songs, setlist, save, onPractice }:
     const song = songs.find(item => item.id === entry.songId);
     if (!song || !onPractice) return;
     close();
-    onPractice(song.id, entry.sectionId ?? song.sections[0]?.id, entry.partId);
+    onPractice(song.id, entry.sectionId ?? song.sections[0]?.id, entry.partId, entry.bar === undefined ? undefined : entry.bar + 1);
   };
   const createFollowUpPlan = () => {
     const followUps = [...new Map(followUpEntries
@@ -87,7 +87,7 @@ export function SongLiveSetlistMode({ state, songs, setlist, save, onPractice }:
 
   const startRun = () => {
     if (!entries.length) { setMessage("Add a song entry before starting a live run."); return; }
-    const next: SetlistRun = { id: uid(), setlistId: setlist.id, setlistName: setlist.name, startedAt: new Date().toISOString(), entries: entries.map(entry => ({ id: entry.id, songId: entry.songId, sectionId: entry.sectionId, partId: entry.partId, bpm: entry.bpm, repetitions: entry.repetitions, breakSeconds: entry.breakSeconds, countInBeats: entry.countInBeats, transitionNote: entry.note })) };
+    const next: SetlistRun = { id: uid(), setlistId: setlist.id, setlistName: setlist.name, startedAt: new Date().toISOString(), entries: entries.map(entry => ({ id: entry.id, songId: entry.songId, sectionId: entry.sectionId, partId: entry.partId, bar: entry.bar, bpm: entry.bpm, repetitions: entry.repetitions, breakSeconds: entry.breakSeconds, countInBeats: entry.countInBeats, transitionNote: entry.note })) };
     save(current => ({ ...current, rehearsalRuns: [next, ...(current.rehearsalRuns ?? [])].slice(0, 500) })); setRunId(next.id); setIndex(0); setMessage(""); setOpen(true);
   };
   const resumeRun = () => { if (!resumable) return; setRunId(resumable.id); setIndex(Math.max(0, resumable.entries.findIndex(entry => !entry.outcome))); setMessage("Resumed the saved rehearsal run."); setOpen(true); };
@@ -154,8 +154,8 @@ export function SongLiveSetlistMode({ state, songs, setlist, save, onPractice }:
     }}>
       <header><div><span className="eyebrow">Live setlist · {setlist.name}</span><p>{run ? "Started " + new Date(run.startedAt).toLocaleTimeString() : "Ready"}</p></div><div className="song-actions"><button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else if (dialog.current?.requestFullscreen) void dialog.current.requestFullscreen().catch(() => setMessage("Fullscreen is unavailable on this device.")); else setMessage("Fullscreen is unavailable on this device."); }}>Toggle fullscreen</button><button type="button" onClick={close}>Close run</button></div></header>
       {run && !run.completedAt && runEntry && song ? <>
-        <div className="song-live-current"><p>Entry {index + 1} of {run.entries.length}</p><h2>{song.title}</h2><p>{song.artist}{section ? " · " + section.name : " · Full arrangement"}{part ? " / " + part.name : ""}</p><div className="song-live-metrics"><strong>{chartEntry?.bpm ?? part?.bpm ?? section?.bpm ?? song.bpm}<small>BPM</small></strong><strong>{section?.meter ?? song.meter}<small>Meter</small></strong><strong>{chartEntry?.countInBeats ?? 4}<small>Count-in beats</small></strong></div></div>
-        <div className="song-live-chart"><SongLibraryNotation key={`${song.id}:${section?.id ?? ""}:${part?.id ?? ""}`} song={song} sectionId={section?.id} partId={part?.id} reading /></div>
+        <div className="song-live-current"><p>Entry {index + 1} of {run.entries.length}</p><h2>{song.title}</h2><p>{song.artist}{section ? " · " + section.name : " · Full arrangement"}{part ? " / " + part.name : ""}{chartEntry?.bar === undefined ? "" : ` · Bar ${chartEntry.bar + 1}`}</p><div className="song-live-metrics"><strong>{chartEntry?.bpm ?? part?.bpm ?? section?.bpm ?? song.bpm}<small>BPM</small></strong><strong>{section?.meter ?? song.meter}<small>Meter</small></strong><strong>{chartEntry?.countInBeats ?? 4}<small>Count-in beats</small></strong></div></div>
+        <div className="song-live-chart"><SongLibraryNotation key={`${song.id}:${section?.id ?? ""}:${part?.id ?? ""}:${chartEntry?.bar ?? "all"}`} song={song} sectionId={section?.id} partId={part?.id} activeBar={chartEntry?.bar} reading /></div>
         {countdown !== null && <p className="song-live-countdown" role="status" aria-live="assertive">{countdown === 0 ? "GO" : countdown}</p>}
         <button className="song-live-count-in" type="button" onClick={() => void startCountIn()} disabled={timer.current !== null || !(chartEntry?.countInBeats ?? 0)}>{chartEntry?.countInBeats ? "Start " + chartEntry.countInBeats + "-beat count-in" : "No count-in for this entry"}</button>
         <div className="song-live-cues"><h3>Stage cues and notes</h3>{chartEntry?.note && <p><strong>Setlist note:</strong> {chartEntry.note}</p>}{song.notes && <p>{song.notes}</p>}{section?.notes && <p>{section.notes}</p>}{(section?.rehearsalCues ?? []).map(cue => <p key={cue.id}><strong>Bar {cue.measure}:</strong> {cue.text}</p>)}{state.notes.filter(note => note.songId === song.id && note.kind === "stage-cue" && (!section || !note.sectionId || note.sectionId === section.id)).map(note => <p key={note.id}><strong>Stage cue:</strong> {note.text}</p>)}{!chartEntry?.note && !song.notes && !section?.notes && !(section?.rehearsalCues?.length) && !state.notes.some(note => note.songId === song.id && note.kind === "stage-cue") && <p>No stage cues saved for this entry.</p>}</div>

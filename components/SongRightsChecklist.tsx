@@ -20,7 +20,7 @@ export function SongRightsChecklist({ song, onSave, showSourceFields = false }: 
     onSave({ ...song, rightsReview: makeSongRightsReview(song, next) });
   };
   const updateSource = (key: "url" | "title" | "attribution" | "authorization", value: string) => {
-    onSave({ ...song, source: { ...song.source, [key]: value } });
+    onSave({ ...song, source: { url: song.source?.url ?? "", title: song.source?.title ?? "", attribution: song.source?.attribution ?? "", authorization: song.source?.authorization ?? "", [key]: value } });
   };
   return <section className="song-rights-checklist" aria-label="Sharing and export rights review">
     <h3>Rights checklist for sharing or export</h3>

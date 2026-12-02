@@ -88,7 +88,7 @@ export function TrainerRemoteDuet({ patterns, selectedPatternId, bpm, round, liv
   const readyRef = useRef(false);
   const peerIdRef = useRef("");
   const pingTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const scheduledTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const scheduledTimers = useRef<number[]>([]);
   const reportedRoundIds = useRef(new Set<string>());
   const sentHitKeys = useRef(new Set<string>());
   const receivedHitKeys = useRef(new Set<string>());
@@ -112,7 +112,7 @@ export function TrainerRemoteDuet({ patterns, selectedPatternId, bpm, round, liv
       if (result !== "ok") {
         setStatus("Could not send the Trainer duet update. The synchronized session stopped; check the connection and Realtime migration.");
         if (planRef.current) {
-          scheduledTimers.current.forEach(clearTimeout); scheduledTimers.current = [];
+          scheduledTimers.current.forEach(timer => window.clearTimeout(timer)); scheduledTimers.current = [];
           setPlan(null); planRef.current = null; setActiveTurn(null); activeTurnRef.current = null; callbacksRef.current.onStop();
         }
         return false;
@@ -121,7 +121,7 @@ export function TrainerRemoteDuet({ patterns, selectedPatternId, bpm, round, liv
     } catch {
       setStatus("The remote Trainer duet lost its cloud connection. The synchronized session stopped.");
       if (planRef.current) {
-        scheduledTimers.current.forEach(clearTimeout); scheduledTimers.current = [];
+        scheduledTimers.current.forEach(timer => window.clearTimeout(timer)); scheduledTimers.current = [];
         setPlan(null); planRef.current = null; setActiveTurn(null); activeTurnRef.current = null; callbacksRef.current.onStop();
       }
       return false;
@@ -137,7 +137,7 @@ export function TrainerRemoteDuet({ patterns, selectedPatternId, bpm, round, liv
     else void send({ kind: "ping", t0: nowEpoch() });
   };
 
-  const clearSchedule = () => { scheduledTimers.current.forEach(clearTimeout); scheduledTimers.current = []; };
+  const clearSchedule = () => { scheduledTimers.current.forEach(timer => window.clearTimeout(timer)); scheduledTimers.current = []; };
 
   const handleChannelFailure = (channel: Channel) => {
     if (channelRef.current !== channel) return;

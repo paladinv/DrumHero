@@ -5,7 +5,7 @@ import { learnerProfileIdFromBrowser } from "./learner-profiles";
 
 export type SongPracticeOptions = { sectionId?: string; partId?: string; repetitions?: number; targetBpm?: number; startBar?: number; endBar?: number; practiceLayer?: "all" | "hands" | "feet"; leadHand?: "R" | "L"; footVoices?: SongInstrument[]; allowUnclippedPart?: boolean };
 export type SongTimelineBar = ArrangementBar & { startsAtMs: number; durationMs: number };
-export type SongTarget = { atMs: number; instrument: SongInstrument; sectionId: string; partId: string; barIndex: number; accent: boolean; velocity: number; sticking?: "R" | "L"; playedSticking?: "R" | "L"; matched?: boolean; rating?: "great" | "good" | "miss"; offsetMs?: number; confidence?: number };
+export type SongTarget = { atMs: number; instrument: SongInstrument; sectionId: string; partId: string; barIndex: number; accent: boolean; velocity: number; playedVelocity?: number; sticking?: "R" | "L"; playedSticking?: "R" | "L"; matched?: boolean; rating?: "great" | "good" | "miss"; offsetMs?: number; confidence?: number };
 export type SongTimeline = { bars: SongTimelineBar[]; targets: SongTarget[]; durationMs: number };
 export function buildSongTimeline(song: DrumSong, options: SongPracticeOptions = {}): SongTimeline {
   let scoped = buildArrangementBars(song).filter((bar) => (!options.sectionId || bar.sectionId === options.sectionId) && (!options.partId || bar.partId === options.partId));

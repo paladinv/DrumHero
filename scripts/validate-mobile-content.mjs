@@ -31,6 +31,8 @@ vm.runInNewContext(songLibraryOutput, { module: songLibraryModule, exports: song
   if (specifier === "./song-library-next") return { normalizePresets: (items) => items, normalizeSavedSearches: (items) => items, normalizeSetlistEntries: (items) => items };
   if (specifier === "./custom-grooves") return { parseCustomGrooves: () => [] };
   if (specifier === "./audio") return { DEFAULT_DRUM_MIX: { levels: {}, pan: {}, sampleIndex: {}, pitch: {}, decay: {}, muted: {}, solo: "" } };
+  if (specifier === "./learner-profiles") return { learnerProfileIdFromBrowser: () => "default" };
+  if (specifier === "./song-library-profiles") return { songLibraryForLearner: (state) => state };
   if (specifier === "./types") return { SONG_INSTRUMENTS: ["kick", "snare", "hihat", "openhat", "ride", "rimshot", "tom", "crash", "cowbell", "shaker", "tambourine", ...Array.from({ length: 8 }, (_, index) => `custom${index + 1}`)] };
   throw new Error(`Unexpected song-library dependency: ${specifier}`);
 } }, { filename: songLibraryPath });
@@ -102,7 +104,7 @@ for (const song of content.songs) {
     }
   }
 }
-const expectedSongs = songLibraryModule.exports.examples.map((song) => ({
+const expectedSongs = songLibraryModule.exports.examples.slice(0, 8).map((song) => ({
   id: song.id,
   title: song.title,
   artist: song.artist,

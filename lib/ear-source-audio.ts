@@ -19,8 +19,13 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function storeEarSourceAudio(file: File): Promise<EarSourceAudioRef> {
-  const ref: EarSourceAudioRef = { id: `ear-audio-${crypto.randomUUID()}`, name: file.name.slice(0, 120) || "Source audio" };
+export async function storeEarSourceAudio(file: File, metadata: { credit?: string; rights?: string; rightsUrl?: string } = {}): Promise<EarSourceAudioRef> {
+  const ref: EarSourceAudioRef = {
+    id: `ear-audio-${crypto.randomUUID()}`, name: file.name.slice(0, 120) || "Source audio",
+    ...(metadata.credit?.trim() ? { credit: metadata.credit.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 120) } : {}),
+    ...(metadata.rights?.trim() ? { rights: metadata.rights.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 240) } : {}),
+    ...(metadata.rightsUrl && /^https?:\/\//i.test(metadata.rightsUrl) ? { rightsUrl: metadata.rightsUrl.slice(0, 320) } : {}),
+  };
   const database = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {

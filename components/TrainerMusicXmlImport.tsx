@@ -132,7 +132,7 @@ export function TrainerMusicXmlImport({ disabled = false, onImport }: { disabled
               <label>MIDI articulation<select value={selectedHit?.midiArticulationTarget ?? ""} onChange={event => updateSelectedHit({ midiArticulationTarget: event.target.value ? event.target.value as PatternHit["midiArticulationTarget"] : undefined })}><option value="">No MIDI target</option><option value="closed-hat">Closed hat</option><option value="open-hat">Open hat</option><option value="pedal-hat">Pedal hat</option><option value="ride">Ride</option><option value="crash">Crash</option><option value="rimshot">Rimshot</option><option value="side-stick">Side-stick</option></select></label>
               {!selectedHit && <small>Click a note in the score or add one at this count to edit its details.</small>}
             </fieldset>
-            <small>{correctedHits.length} mapped events · {previewResult.ignoredNoteCount} ignored source events{hasCurrentCorrections ? " · Corrections will be saved with this passage." : ""}</small>
+            <small>{correctedHits.length} mapped events · {previewResult?.ignoredNoteCount ?? 0} ignored source events{hasCurrentCorrections ? " · Corrections will be saved with this passage." : ""}</small>
             {hasCurrentCorrections && <button type="button" className="button-secondary" disabled={disabled} onClick={clearScoreCorrections}>Revert score corrections</button>}
           </> : <p>Map at least one note in this measure range to a Trainer voice.</p>}
         </section>

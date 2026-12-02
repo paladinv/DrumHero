@@ -3,7 +3,7 @@
 import { AudioStorageManager } from "./AudioStorageManager";
 import { useRef, useState } from "react";
 import { createLocalBackup, parseLocalBackup, restoreLocalBackup } from "@/lib/local-backup";
-import { createProgressTransfer, mergeProgressTransfer, parseProgressTransfer, PROGRESS_TRANSFER_MAX_BYTES, type PortableProgressTransfer } from "@/lib/progress-transfer";
+import { createProgressTransfer, mergeProgressTransfer, parsePortableBarSetlists, parsePortableEarTrainingPacks, parseProgressTransfer, PROGRESS_TRANSFER_MAX_BYTES, type PortableBarSetlist, type PortableEarTrainingPack, type PortableProgressTransfer } from "@/lib/progress-transfer";
 import { parseTrainerPortableCoachFeedback, parseTrainerPortableCueSequences, parseTrainerState, portableTrainerRound, retainTrainerRoundHistory, trainerStorageKey, updateTrainerPreferredBpm } from "@/lib/trainer";
 import { parseSavedTrainerRoutine } from "@/lib/trainer-enhancements";
 import { parseSavedTrainerCueSequences } from "@/lib/trainer-cue-sequences";
@@ -14,13 +14,117 @@ import { dailySessionStorageKey, parseDailyPracticeSession } from "@/lib/daily-p
 import { learnerStorageKey } from "@/lib/learner-profiles";
 import { WEEKLY_GOAL_KEY, parseWeeklyGoalJson } from "@/lib/weekly-practice-goal";
 import { readSongLibrary, writeSongLibrary } from "@/lib/song-library";
+import { setlistEntries, normalizeSetlistEntries } from "@/lib/song-library-next";
+import { buildSongTimeline } from "@/lib/song-practice";
 import { readCustomGrooves, writeCustomGrooves } from "@/lib/custom-grooves";
-import { EAR_HISTORY_KEY, parseEarHistory } from "@/lib/ear-training";
+import { EAR_CHALLENGE_PACKS_KEY, EAR_HISTORY_KEY, parseEarChallengePack, parseEarChallengePacks, parseEarHistory, type EarChallengePack } from "@/lib/ear-training";
 import { mergeSightAttempts, parseSightGoal, parseSightHistory, parseSightTemplates, SIGHT_GOAL_KEY, SIGHT_HISTORY_CHANGED_EVENT, SIGHT_HISTORY_KEY, SIGHT_TEMPLATES_KEY } from "@/lib/sight-reading";
 
 type Backup = ReturnType<typeof parseLocalBackup>;
 const TRAINER_ROUTINE_KEY = "drum-hero:trainer-routine:v1";
 const TRAINER_CUE_SEQUENCES_KEY = "drum-hero:trainer-cue-sequences:v1";
+const PORTABLE_EAR_PACKS_KEY = "drum-hero:portable-ear-training-packs:v1";
+const PORTABLE_BAR_SETLISTS_KEY = "drum-hero:portable-bar-setlists:v1";
+
+function portableEarTrainingPacks(profileId: string) {
+  const passthrough = (() => { try { const value: unknown = JSON.parse(window.localStorage.getItem(learnerStorageKey(PORTABLE_EAR_PACKS_KEY, profileId)) ?? "[]"); return parsePortableEarTrainingPacks(value) ?? []; } catch { return []; } })();
+  const webPacks = parseEarChallengePacks(window.localStorage.getItem(learnerStorageKey(EAR_CHALLENGE_PACKS_KEY, profileId)))
+    .filter(pack => pack.items.length >= 2)
+    .slice(-100)
+    .map(pack => ({
+      id: pack.id,
+      name: pack.name,
+      createdAt: pack.createdAt,
+      items: pack.items.map(item => ({
+        id: item.pattern.id,
+        name: item.pattern.name,
+        level: item.level,
+        description: item.pattern.description,
+        beats: item.pattern.beats,
+        subdivision: item.pattern.subdivision,
+        defaultBpm: item.pattern.defaultBpm,
+        meter: item.meter,
+        hits: item.pattern.hits.map(hit => ({ step: hit.step, instrument: hit.instrument, ...(hit.accent ? { accent: true } : {}) })),
+        feel: item.feel,
+        bars: item.bars,
+        style: item.style,
+        complexity: item.complexity,
+        ...(item.grouping ? { grouping: item.grouping } : {}),
+      })),
+    }));
+  const merged = new Map<string, (typeof webPacks)[number] | (typeof passthrough)[number]>();
+  for (const pack of webPacks) merged.set(pack.id, pack);
+  for (const raw of passthrough) if (raw && typeof raw === "object" && typeof raw.id === "string" && !merged.has(raw.id)) merged.set(raw.id, raw);
+  return [...merged.values()].slice(-100);
+}
+
+function portableNotationBarSetlists(library: ReturnType<typeof readSongLibrary>, profileId: string) {
+  const allowedRepetitions = new Set([1, 2, 4, 8, 16]);
+  const webSetlists = library.setlists.flatMap(plan => {
+    const entries = setlistEntries(plan);
+    if (!entries.length || entries.length > 100 || entries.some(entry => !entry.sectionId || !entry.partId || !Number.isInteger(entry.bar) || !allowedRepetitions.has(entry.repetitions))) return [];
+    return [{
+      id: plan.id,
+      name: plan.name,
+      notes: plan.notes,
+      entries: entries.map(entry => ({
+        id: entry.id,
+        songId: entry.songId,
+        sectionId: entry.sectionId!,
+        partId: entry.partId!,
+        bar: entry.bar!,
+        bpm: entry.bpm ?? library.songs.find(song => song.id === entry.songId)?.sections.find(section => section.id === entry.sectionId)?.parts.find(part => part.id === entry.partId)?.bpm ?? library.songs.find(song => song.id === entry.songId)?.bpm ?? 80,
+        repetitions: entry.repetitions,
+        breakSeconds: entry.breakSeconds,
+        countInBeats: entry.countInBeats,
+        note: entry.note,
+      })),
+    }];
+  });
+  const preserved = (() => {
+    try {
+      const value: unknown = JSON.parse(window.localStorage.getItem(learnerStorageKey(PORTABLE_BAR_SETLISTS_KEY, profileId)) ?? "[]");
+      return parsePortableBarSetlists(value) ?? [];
+    } catch { return []; }
+  })();
+  const merged = new Map<string, PortableBarSetlist>();
+  for (const setlist of preserved) merged.set(setlist.id, setlist);
+  for (const setlist of webSetlists) merged.set(setlist.id, setlist);
+  return [...merged.values()].slice(-100);
+}
+
+function webPackFromPortable(pack: NonNullable<PortableProgressTransfer["earTrainingPacks"]>[number]): EarChallengePack | null {
+  const rawItems = pack.items.map(item => {
+    const meterMatch = item.meter.match(/^(\d+)\/(\d+)$/);
+    const beatsPerBar = meterMatch ? Number(meterMatch[1]) * 4 / Number(meterMatch[2]) : 0;
+    const bars = item.bars ?? Math.round(item.beats / beatsPerBar);
+    const level = ["pulse", "rhythm", "triplet", "groove"].includes(item.level ?? "") ? item.level : item.subdivision % 12 === 0 ? "triplet" : item.subdivision <= 8 ? "pulse" : "rhythm";
+    return {
+      id: item.id,
+      level,
+      meter: item.meter,
+      feel: ["straight", "swing", "shuffle", "pushed", "laid-back"].includes(item.feel ?? "") ? item.feel : "straight",
+      bars,
+      style: ["free", "rock", "funk", "clave"].includes(item.style ?? "") ? item.style : "free",
+      complexity: [1, 2, 3].includes(item.complexity ?? 0) ? item.complexity : 2,
+      ...(item.grouping ? { grouping: item.grouping } : {}),
+      pattern: {
+        id: item.id,
+        name: item.name,
+        level: item.level ?? "Beginner",
+        description: item.description ?? "A shared rhythm challenge.",
+        beats: item.beats,
+        subdivision: item.subdivision,
+        defaultBpm: item.defaultBpm,
+        tempoRange: [40, 200],
+        hits: item.hits,
+      },
+    };
+  });
+  const payload = parseEarChallengePack(JSON.stringify({ version: 1, name: pack.name, items: rawItems }));
+  if (!payload) return null;
+  return { id: pack.id, createdAt: pack.createdAt ?? new Date().toISOString(), ...payload };
+}
 
 export function DataBackupPanel() {
   const { progress, profileId, replaceProgress } = useProgress();
@@ -35,6 +139,8 @@ export function DataBackupPanel() {
   const [includeGrooves, setIncludeGrooves] = useState(true);
   const [includeTrainer, setIncludeTrainer] = useState(true);
   const [includeEarTraining, setIncludeEarTraining] = useState(true);
+  const [includeEarTrainingPacks, setIncludeEarTrainingPacks] = useState(true);
+  const [includeSetlists, setIncludeSetlists] = useState(true);
   const [includeDetailedTiming, setIncludeDetailedTiming] = useState(false);
   const [includeEarTrainingOnExport, setIncludeEarTrainingOnExport] = useState(false);
   const [includeSightReading, setIncludeSightReading] = useState(true);
@@ -78,6 +184,8 @@ export function DataBackupPanel() {
       customGrooves: readCustomGrooves(),
       trainerPractice,
       earTraining,
+      earTrainingPacks: portableEarTrainingPacks(profileId),
+      setlists: portableNotationBarSetlists(library, profileId),
       sightReading
     }), null, 2);
     if (new TextEncoder().encode(data).byteLength > PROGRESS_TRANSFER_MAX_BYTES) {
@@ -121,6 +229,8 @@ export function DataBackupPanel() {
       setIncludeGrooves(Boolean(parsed.customGrooves?.length));
       setIncludeTrainer(Boolean(parsed.trainerPractice));
       setIncludeEarTraining(Boolean(parsed.earTraining?.length));
+      setIncludeEarTrainingPacks(Boolean(parsed.earTrainingPacks?.length));
+      setIncludeSetlists(Boolean(parsed.setlists?.length));
       setIncludeSightReading(Boolean(parsed.sightReading));
       setIncludeDetailedTiming(Boolean(parsed.trainerPractice?.rounds.some(round => round.hits?.length)));
       setProgressTransferName(file.name);
@@ -232,6 +342,81 @@ export function DataBackupPanel() {
         window.dispatchEvent(new Event("drum-hero:ear-training-change"));
       } catch { /* Other archive contents remain usable when ear-training storage is unavailable. */ }
     }
+    let importedEarTrainingPacks = 0;
+    let skippedEarTrainingPacks = 0;
+    if (includeEarTrainingPacks && progressTransfer.earTrainingPacks?.length) {
+      try {
+        const key = learnerStorageKey(EAR_CHALLENGE_PACKS_KEY, profileId);
+        const passthroughKey = learnerStorageKey(PORTABLE_EAR_PACKS_KEY, profileId);
+        const current = parseEarChallengePacks(window.localStorage.getItem(key));
+        const knownIds = new Set(current.map(pack => pack.id));
+        const unsupported: PortableEarTrainingPack[] = [];
+        const compatible = progressTransfer.earTrainingPacks.flatMap(pack => {
+          const parsed = webPackFromPortable(pack);
+          if (!parsed) { skippedEarTrainingPacks += 1; unsupported.push(pack); return []; }
+          return [parsed];
+        });
+        const additions = compatible.filter(pack => !knownIds.has(pack.id));
+        const accepted = additions.slice(0, Math.max(0, 20 - current.length));
+        importedEarTrainingPacks = accepted.length;
+        skippedEarTrainingPacks += additions.length - accepted.length;
+        window.localStorage.setItem(key, JSON.stringify({ version: 1, packs: [...current, ...accepted] }));
+        const existingRaw = (() => { try { const value: unknown = JSON.parse(window.localStorage.getItem(passthroughKey) ?? "[]"); return parsePortableEarTrainingPacks(value) ?? []; } catch { return []; } })();
+        const rawById = new Map<string, PortableEarTrainingPack>();
+        for (const pack of [...unsupported, ...existingRaw]) if (pack?.id && !rawById.has(pack.id)) rawById.set(pack.id, pack);
+        window.localStorage.setItem(passthroughKey, JSON.stringify([...rawById.values()].slice(0, 100)));
+        window.dispatchEvent(new Event("drum-hero:ear-training-packs-change"));
+        window.dispatchEvent(new Event("drum-hero:ear-training-change"));
+      } catch { skippedEarTrainingPacks = progressTransfer.earTrainingPacks.length; }
+    }
+    let importedSetlists = 0;
+    let preservedSetlists = 0;
+    if (includeSetlists && progressTransfer.setlists?.length) {
+      try {
+        const library = readSongLibrary();
+        const knownIds = new Set(library.setlists.map(setlist => setlist.id));
+        const unresolved: NonNullable<typeof progressTransfer.setlists> = [];
+        const candidates = progressTransfer.setlists.flatMap(setlist => {
+          if (knownIds.has(setlist.id)) return [];
+          const chartAvailable = setlist.entries.every(entry => {
+            const song = library.songs.find(item => item.id === entry.songId);
+            const section = song?.sections.find(item => item.id === entry.sectionId);
+            const part = section?.parts.find(item => item.id === entry.partId);
+            if (!song || !section || !part) return false;
+            const bars = buildSongTimeline(song, { sectionId: section.id, partId: part.id, allowUnclippedPart: true }).bars;
+            return entry.bar < bars.length;
+          });
+          if (!chartAvailable) { unresolved.push(setlist); return []; }
+          const entries = normalizeSetlistEntries(setlist.entries.map(entry => ({
+            ...entry,
+            breakSeconds: entry.breakSeconds ?? 0,
+            countInBeats: entry.countInBeats ?? 4,
+            note: entry.note ?? "",
+          })));
+          if (!entries) { unresolved.push(setlist); return []; }
+          return [{ id: setlist.id, name: setlist.name, songIds: entries.map(entry => entry.songId), notes: setlist.notes ?? "", entries }];
+        });
+        const capacity = Math.max(0, 100 - library.setlists.length);
+        const incoming = candidates.slice(0, capacity);
+        const overflowIds = new Set(candidates.slice(capacity).map(setlist => setlist.id));
+        unresolved.push(...progressTransfer.setlists.filter(setlist => overflowIds.has(setlist.id)));
+        if (incoming.length) writeSongLibrary({ ...library, setlists: [...library.setlists, ...incoming] });
+        importedSetlists = incoming.length;
+        const passthroughKey = learnerStorageKey(PORTABLE_BAR_SETLISTS_KEY, profileId);
+        const currentRaw = (() => {
+          try {
+            const value: unknown = JSON.parse(window.localStorage.getItem(passthroughKey) ?? "[]");
+            return parsePortableBarSetlists(value) ?? [];
+          } catch { return []; }
+        })();
+        const savedIds = new Set([...library.setlists, ...incoming].map(setlist => setlist.id));
+        const byId = new Map<string, PortableBarSetlist>();
+        for (const setlist of [...unresolved, ...currentRaw]) if (!savedIds.has(setlist.id) && !byId.has(setlist.id)) byId.set(setlist.id, setlist);
+        const retained = [...byId.values()].slice(0, 100);
+        window.localStorage.setItem(passthroughKey, JSON.stringify(retained));
+        preservedSetlists = unresolved.length;
+      } catch { /* The rest of the archive remains usable if Song Library storage is unavailable. */ }
+    }
     let importedSightAttempts = 0;
     let importedSightTemplates = 0;
     let importedSightGoal = false;
@@ -260,7 +445,7 @@ export function DataBackupPanel() {
     setProgressTransferName("");
     const sessionMessage = includeGuidedSession && progressTransfer.guidedPracticeSession ? guidedSessionSaved ? "Guided session moved. " : "Guided session could not be saved on this device. " : "";
     const goalMessage = includeWeeklyGoal && progressTransfer.weeklyGoal ? weeklyGoalSaved ? "Weekly goal moved. " : "Weekly goal could not be saved on this device. " : "";
-    setMessage(`Merged ${result.addedLessons} lesson completions and ${result.addedSessions} practice sessions, added ${importedTrainerRounds} Trainer round summaries, ${importedTimingRecords} detailed timing records, ${importedEarTraining} ear-training results, ${importedCueSequences} cue sequences, ${importedCoachNotes} coach notes, ${importedSongs} personal songs and ${importedGrooves} custom grooves${includeSightReading ? `, ${importedSightAttempts} sight-reading attempts, ${importedSightTemplates} phrase templates${importedSightGoal ? " and a sight-reading goal" : ""}` : ""}. ${result.ignoredLessons ? `${result.ignoredLessons} lesson IDs from another app version were skipped. ` : ""}${sessionMessage}${goalMessage}Preferred tempo set to ${progressTransfer.preferredBpm} BPM.`);
+    setMessage(`Merged ${result.addedLessons} lesson completions and ${result.addedSessions} practice sessions, added ${importedTrainerRounds} Trainer round summaries, ${importedTimingRecords} detailed timing records, ${importedEarTraining} ear-training results, ${importedEarTrainingPacks} compatible listening packs, ${importedSetlists} notation-bar setlists, ${importedCueSequences} cue sequences, ${importedCoachNotes} coach notes, ${importedSongs} personal songs and ${importedGrooves} custom grooves${includeSightReading ? `, ${importedSightAttempts} sight-reading attempts, ${importedSightTemplates} phrase templates${importedSightGoal ? " and a sight-reading goal" : ""}` : ""}. ${skippedEarTrainingPacks ? `${skippedEarTrainingPacks} listening packs could not fit the web format or learner limit. ` : ""}${preservedSetlists ? `${preservedSetlists} setlists need matching saved song charts or room in the Song Library; they are kept in this learner’s archive for later export. ` : ""}${result.ignoredLessons ? `${result.ignoredLessons} lesson IDs from another app version were skipped. ` : ""}${sessionMessage}${goalMessage}Preferred tempo set to ${progressTransfer.preferredBpm} BPM.`);
   };
 
   const exportBackup = async () => {
@@ -318,7 +503,7 @@ export function DataBackupPanel() {
     <div><span className="eyebrow">Your data</span><h2 id="data-backup-heading">Back up or move your work</h2><p>Save lessons, practice history, Trainer settings, custom grooves, songs, local samples, and saved song takes and reference audio in one file. The downloaded file is not password-protected, so store and share it carefully.</p></div>
     <details className="portable-progress-transfer">
       <summary>Move a learning archive between web and iOS</summary>
-      <p>The archive includes completed lessons, recent scored practice summaries, Trainer round summaries, a personal routine, saved cue sequences, coach feedback notes, best scores, preferred tempo, this profile’s weekly goal and guided session, personal Song Library songs, custom grooves, and sight-reading attempts, goal, and saved phrase templates. Ear-training history and detailed Trainer timing are optional. Progress merges into the currently active learner profile; songs, grooves, and reading records with matching IDs are kept. A saved guided session stays paused until resumed. Audio recordings, account credentials, and device-specific calibration remain local; full recovery backups are platform-specific.</p>
+      <p>The archive includes completed lessons, recent scored practice summaries, Trainer round summaries, a personal routine, saved cue sequences, coach feedback notes, best scores, preferred tempo, this profile’s weekly goal and guided session, personal Song Library songs, custom grooves, compatible score-based listening packs, exact-bar Song Library setlists, and sight-reading attempts, goal, and saved phrase templates. Ear-training history and detailed Trainer timing are optional. Web exports include setlists with up to 100 entries when every entry points to a saved song part and bar and uses a supported repetition count (1, 2, 4, 8, or 16). Progress merges into the currently active learner profile; songs, grooves, and reading records with matching IDs are kept. A saved guided session stays paused until resumed. Audio recordings, account credentials, and device-specific calibration remain local; full recovery backups are platform-specific.</p>
       <div className="backup-review" aria-label="Optional learning archive details">
         <label><input type="checkbox" checked={includeEarTrainingOnExport} onChange={(event) => setIncludeEarTrainingOnExport(event.target.checked)} /> Include this learner’s last 100 ear-training results.</label>
         <label><input type="checkbox" checked={includeDetailedTimingOnExport} onChange={(event) => setIncludeDetailedTimingOnExport(event.target.checked)} /> Include up to 600 hit-timing records for each exported Trainer round.</label>
@@ -332,7 +517,7 @@ export function DataBackupPanel() {
       </div>
       {progressTransfer && <div className="backup-review" aria-label="Learning archive review">
         <h3>Review {progressTransferName}</h3>
-        <p>{progressTransfer.completedLessons.length} lesson completions · {progressTransfer.practiceSessions.length} practice sessions · {progressTransfer.trainerPractice?.rounds.length ?? 0} Trainer rounds · {progressTransfer.earTraining?.length ?? 0} ear-training results · {progressTransfer.trainerPractice?.rounds.reduce((count, round) => count + (round.hits?.length ?? 0), 0) ?? 0} detailed timing records · {progressTransfer.trainerPractice?.cueSequences?.length ?? 0} cue sequences · {progressTransfer.trainerPractice?.coachFeedback?.length ?? 0} coach notes · {progressTransfer.sightReading?.attempts.length ?? 0} sight-reading attempts · {progressTransfer.sightReading?.templates?.length ?? 0} phrase templates · {Object.keys(progressTransfer.bestScores).length} best scores · {progressTransfer.personalSongs?.length ?? 0} personal songs · {progressTransfer.customGrooves?.length ?? 0} custom grooves · preferred tempo {progressTransfer.preferredBpm} BPM.</p>
+        <p>{progressTransfer.completedLessons.length} lesson completions · {progressTransfer.practiceSessions.length} practice sessions · {progressTransfer.trainerPractice?.rounds.length ?? 0} Trainer rounds · {progressTransfer.earTraining?.length ?? 0} ear-training results · {progressTransfer.earTrainingPacks?.length ?? 0} listening packs · {progressTransfer.setlists?.length ?? 0} notation-bar setlists · {progressTransfer.trainerPractice?.rounds.reduce((count, round) => count + (round.hits?.length ?? 0), 0) ?? 0} detailed timing records · {progressTransfer.trainerPractice?.cueSequences?.length ?? 0} cue sequences · {progressTransfer.trainerPractice?.coachFeedback?.length ?? 0} coach notes · {progressTransfer.sightReading?.attempts.length ?? 0} sight-reading attempts · {progressTransfer.sightReading?.templates?.length ?? 0} phrase templates · {Object.keys(progressTransfer.bestScores).length} best scores · {progressTransfer.personalSongs?.length ?? 0} personal songs · {progressTransfer.customGrooves?.length ?? 0} custom grooves · preferred tempo {progressTransfer.preferredBpm} BPM.</p>
         {progressTransfer.guidedPracticeSession && <p>Guided session: {progressTransfer.guidedPracticeSession.completedStepIds.length} completed · {progressTransfer.guidedPracticeSession.skippedStepIds.length} skipped · {progressTransfer.guidedPracticeSession.steps.length} steps.</p>}
         {progressTransfer.weeklyGoal && <p>Weekly goal: {progressTransfer.weeklyGoal.target} {progressTransfer.weeklyGoal.type === "days" ? "practice days" : progressTransfer.weeklyGoal.type === "lessons" ? "lesson completions" : `${progressTransfer.weeklyGoal.focus} sessions`}.</p>}
         <p>This will merge into the active learner profile. Existing lessons and sessions are kept; duplicate session IDs are updated, and history is capped at 50 sessions.</p>
@@ -343,6 +528,8 @@ export function DataBackupPanel() {
         {progressTransfer.trainerPractice && <label><input type="checkbox" checked={includeTrainer} onChange={(event) => setIncludeTrainer(event.target.checked)} /> Merge Trainer summaries, routine, cue sequences, and coach notes. Local calibration and recordings stay on this device.</label>}
         {progressTransfer.trainerPractice?.rounds.some(round => round.hits?.length) && <label><input type="checkbox" checked={includeDetailedTiming} onChange={(event) => setIncludeDetailedTiming(event.target.checked)} /> Include the detailed Trainer timing records shown above.</label>}
         {progressTransfer.earTraining?.length ? <label><input type="checkbox" checked={includeEarTraining} onChange={(event) => setIncludeEarTraining(event.target.checked)} /> Merge ear-training results into the active learner profile.</label> : null}
+        {progressTransfer.earTrainingPacks?.length ? <label><input type="checkbox" checked={includeEarTrainingPacks} onChange={(event) => setIncludeEarTrainingPacks(event.target.checked)} /> Add compatible score-based listening packs here; keep other packs in this learner’s archive for later export.</label> : null}
+        {progressTransfer.setlists?.length ? <label><input type="checkbox" checked={includeSetlists} onChange={(event) => setIncludeSetlists(event.target.checked)} /> Add notation-bar setlists that match saved song charts; keep other setlists in this learner’s archive for later export.</label> : null}
         {progressTransfer.sightReading && <label><input type="checkbox" checked={includeSightReading} onChange={(event) => setIncludeSightReading(event.target.checked)} /> Merge sight-reading history, saved phrase templates, and the optional goal into the active learner profile.</label>}
         <button type="button" className="button" onClick={mergeImportedProgress}>Merge reviewed progress</button>
         <button type="button" className="button-secondary" onClick={() => { setProgressTransfer(null); setProgressTransferName(""); setMessage("Progress transfer cancelled."); }}>Cancel</button>

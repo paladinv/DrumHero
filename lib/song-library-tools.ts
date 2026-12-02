@@ -88,7 +88,7 @@ export function bulkLibraryAction(state: SongLibraryState, songIds: string[], ac
 }
 export function setlistTiming(plan: Pick<Setlist,'songIds'|'sectionIds'|'targets'|'transitions'|'entries'> & {id?:string}, songs: DrumSong[]) {
   let elapsed=0;
-  const items=setlistEntries({...plan,id:plan.id??'timing'}).map(entry=>{const songId=entry.songId;const song=songs.find(song=>song.id===songId),target=entry,transition=entry;const countInMs=(transition?.countInBeats??4)*60000/(target?.bpm??song?.bpm??80),durationMs=song?buildSongTimeline(song,{sectionId:entry.sectionId,partId:target?.partId,targetBpm:target?.bpm,repetitions:target?.repetitions,allowUnclippedPart:false}).durationMs:0;const startsAtMs=elapsed;elapsed+=durationMs+countInMs+(transition?.breakSeconds??0)*1000;return {entryId:entry.id,songId,startsAtMs,durationMs,countInMs,breakSeconds:transition?.breakSeconds??0,missing:!song};});
+  const items=setlistEntries({...plan,id:plan.id??'timing'}).map(entry=>{const songId=entry.songId;const song=songs.find(song=>song.id===songId),target=entry,transition=entry;const countInMs=(transition?.countInBeats??4)*60000/(target?.bpm??song?.bpm??80),durationMs=song?buildSongTimeline(song,{sectionId:entry.sectionId,partId:target?.partId,startBar:entry.bar===undefined?undefined:entry.bar+1,endBar:entry.bar===undefined?undefined:entry.bar+1,targetBpm:target?.bpm,repetitions:target?.repetitions,allowUnclippedPart:false}).durationMs:0;const startsAtMs=elapsed;elapsed+=durationMs+countInMs+(transition?.breakSeconds??0)*1000;return {entryId:entry.id,songId,startsAtMs,durationMs,countInMs,breakSeconds:transition?.breakSeconds??0,missing:!song};});
   return {items,totalMs:elapsed};
 }
 export function practiceAdvice(state: SongLibraryState, song: DrumSong) {

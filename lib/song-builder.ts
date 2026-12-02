@@ -1,9 +1,9 @@
 import { mappedSeconds } from "./song-builder-tools";
 import { SONG_INSTRUMENTS, type Groove, type MidiArticulation, type SongHitArticulation, type SongInstrument } from "./types";
-import type { DrumPart, DrumSong, SongArrangementAutomationPoint, SongClip, SongClipOverrides, SongFeel, SongPlaybackFeel, SongSection, SongSectionAutomation } from "./song-library";
+import type { DrumPart, DrumSong, SongArrangementAutomationPoint, SongClip, SongClipOverrides, SongFeel, SongPlaybackFeel, SongRehearsalCue, SongSection, SongSectionAutomation } from "./song-library";
 import type { DrumMixSettings } from "./audio";
 
-export type ArrangedHit = { beat: number; fraction: number; instrument: SongInstrument; accent: boolean; velocity: number; ghost: boolean; step: number; sourceSubdivision?: DrumPart["subdivision"]; sourcePartId?: string; articulation?: SongHitArticulation; notationCue?: MidiArticulation; sticking?: "R" | "L"; diffStatus?: "added" | "removed" | "changed" };
+export type ArrangedHit = { beat: number; fraction: number; instrument: SongInstrument; accent: boolean; velocity: number; ghost: boolean; step: number; sourceSubdivision?: number; sourcePartId?: string; articulation?: SongHitArticulation; notationCue?: MidiArticulation; sticking?: "R" | "L"; diffStatus?: "added" | "removed" | "changed" };
 export type ArrangementBar = {
   index: number;
   number: number;
@@ -25,6 +25,7 @@ export type ArrangementBar = {
   arrangementAutomation?: SongArrangementAutomationPoint[];
   arrangementBeatStart?: number;
   rehearsalCue?: string;
+  rehearsalCues?: Array<Pick<SongRehearsalCue,"beat"|"text"|"kind">>;
   endingPass?: 1 | 2;
   marker?: string;
   partId: string;
@@ -83,7 +84,7 @@ export function arrangementAutomationValue(bar: Pick<ArrangementBar, "arrangemen
   return (from[property] ?? fallback) + ((to[property] ?? from[property] ?? fallback) - (from[property] ?? fallback)) * progress;
 }
 
-export function partStepCount(part: Pick<DrumPart, "beats" | "subdivision">) {
+export function partStepCount(part: { beats: number; subdivision: number }) {
   return Math.max(1, Math.ceil(part.beats * part.subdivision / 4));
 }
 
@@ -358,8 +359,9 @@ export function buildArrangementBars(song: DrumSong, sectionId?: string): Arrang
                 return [{ beat: performanceBeat, fraction: performanceBeat / (pickup ? layerRemaining : measureLength), instrument: hit.instrument, accent: hit.accent === true, velocity: hit.ghost ? Math.min(hit.velocity ?? 86, 42) : hit.velocity ?? (hit.accent ? 118 : 86), ghost: hit.ghost === true, step: hit.step, sourceSubdivision: layer.subdivision, sourcePartId: layer.id, articulation: hit.articulation, sticking: hit.sticking }];
               });
             });
-            const measureCues = section.rehearsalCues?.filter(cue => cue.measure === repeatBarCursor + 1) ?? [];
-            const cueText = measureCues.map(cue => `${cue.kind === "chord" ? "Chord" : cue.kind === "lyric" ? "Lyric" : "Band"}: ${cue.text}`).join(" · ");
+            const measureCues = (section.rehearsalCues?.filter(cue => cue.measure === repeatBarCursor + 1) ?? []).sort((a,b)=>(a.beat??0)-(b.beat??0));
+            const cueLabel = (cue:SongRehearsalCue) => `${(cue.kind ?? "band") === "chord" ? "Chord" : (cue.kind ?? "band") === "lyric" ? "Lyric" : "Band"}${(cue.beat??0)>0?` · Beat ${(cue.beat??0)+1}`:""}: ${cue.text}`;
+            const cueText = measureCues.map(cueLabel).join(" · ");
             bars.push({
               index: bars.length,
               number: bars.length + 1,
@@ -381,6 +383,7 @@ export function buildArrangementBars(song: DrumSong, sectionId?: string): Arrang
               clipRepeats: repeats,
               clipOverrides: clip.overrides,
               rehearsalCue: cueText || undefined,
+              rehearsalCues: measureCues.map(cue=>({beat:cue.beat??0,text:cue.text,kind:cue.kind??"band"})),
               partId: part.id,
               partName: part.name,
               layerPartIds: layerParts.map(layer => layer.id),

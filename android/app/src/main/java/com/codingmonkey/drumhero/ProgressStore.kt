@@ -198,17 +198,38 @@ private fun validateSetlists(setlists: JSONArray) {
     val ids = mutableSetOf<String>()
     for (index in 0 until setlists.length()) {
         val setlist = setlists.optJSONObject(index) ?: throw IllegalArgumentException("The learning archive contains an invalid setlist.")
-        val id = setlist.optString("id")
-        val name = setlist.optString("name").trim()
+        val id = setlist.opt("id") as? String ?: ""
+        val name = (setlist.opt("name") as? String)?.trim().orEmpty()
         val entries = setlist.optJSONArray("entries") ?: throw IllegalArgumentException("A setlist is missing its song entries.")
-        require(id.isNotBlank() && id.length <= 120 && ids.add(id) && name.isNotBlank() && name.length <= 80 && entries.length() <= 100) {
+        require(id.isNotBlank() && id.length <= 120 && ids.add(id) && name.isNotBlank() && name.length <= 80 && entries.length() <= 100 &&
+            (!setlist.has("notes") || setlist.opt("notes") is String && setlist.optString("notes").length <= 2000) &&
+            (!setlist.has("createdAt") || setlist.opt("createdAt") is String && validArchiveDate(setlist.optString("createdAt"))) &&
+            (!setlist.has("updatedAt") || setlist.opt("updatedAt") is String && validArchiveDate(setlist.optString("updatedAt")))) {
             "The learning archive contains an invalid setlist."
         }
+        val entryIds = mutableSetOf<String>()
         for (entryIndex in 0 until entries.length()) {
             val entry = entries.optJSONObject(entryIndex) ?: throw IllegalArgumentException("A setlist contains an invalid entry.")
-            require(entry.optString("id").isNotBlank() && entry.optString("songId").isNotBlank() &&
-                entry.optString("sectionId").isNotBlank() && entry.optString("partId").isNotBlank() &&
-                entry.optInt("bar", -1) in 0..63 && entry.optInt("bpm", -1) in 40..200 && entry.optInt("repetitions", -1) in setOf(1, 2, 4, 8, 16)) {
+            val entryId = entry.opt("id") as? String ?: ""
+            val rawBar = entry.opt("bar") as? Number
+            val rawBpm = entry.opt("bpm") as? Number
+            val rawRepetitions = entry.opt("repetitions") as? Number
+            val rawBreak = entry.opt("breakSeconds")
+            val rawCountIn = entry.opt("countInBeats")
+            val rawNote = entry.opt("note")
+            val songId = entry.opt("songId") as? String
+            val sectionId = entry.opt("sectionId") as? String
+            val partId = entry.opt("partId") as? String
+            require(entryId.isNotBlank() && entryId.length <= 120 && entryIds.add(entryId) &&
+                songId != null && songId.isNotBlank() && songId.length <= 160 &&
+                sectionId != null && sectionId.isNotBlank() && sectionId.length <= 160 &&
+                partId != null && partId.isNotBlank() && partId.length <= 160 &&
+                rawBar != null && rawBar.toDouble().isFinite() && rawBar.toDouble() % 1.0 == 0.0 && rawBar.toInt() in 0..63 &&
+                rawBpm != null && rawBpm.toDouble().isFinite() && rawBpm.toDouble() % 1.0 == 0.0 && rawBpm.toInt() in 40..200 &&
+                rawRepetitions != null && rawRepetitions.toDouble().isFinite() && rawRepetitions.toDouble() % 1.0 == 0.0 && rawRepetitions.toInt() in setOf(1, 2, 4, 8, 16) &&
+                (rawBreak == null || rawBreak is Number && rawBreak.toDouble().isFinite() && rawBreak.toDouble() in 0.0..3600.0) &&
+                (rawCountIn == null || rawCountIn is Number && rawCountIn.toDouble().isFinite() && rawCountIn.toDouble() % 1.0 == 0.0 && rawCountIn.toInt() in 0..16) &&
+                (rawNote == null || rawNote is String && rawNote.length <= 500)) {
                 "A setlist contains an invalid song entry."
             }
         }
@@ -467,7 +488,7 @@ fun parseAndroidArchive(raw: String, lessonIds: Set<String>, patternIds: Set<Str
         ignoredLessons, ignoredSessions, earCount, trainerCount, sightCount)
 }
 
-class DrumProgressStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "drum-hero-progress.db", null, 1) {
+class DrumProgressStore(context: Context, val profileId: String = "default") : SQLiteOpenHelper(context.applicationContext, androidProfileDatabaseName(profileId), null, 1) {
     private val appContext = context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE lesson_progress (lesson_id TEXT PRIMARY KEY NOT NULL, completed_at TEXT NOT NULL)")

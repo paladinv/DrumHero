@@ -1829,6 +1829,8 @@ private struct MobileProgressTransfer: Codable {
     var customGrooves: [PortableArchiveJSON]?
     var trainerPractice: MobileTrainerPractice?
     var earTraining: [PortableArchiveJSON]?
+    var earTrainingPacks: [PortableArchiveJSON]?
+    var setlists: [PortableArchiveJSON]?
     var sightReading: PortableSightReading?
 
     init(lessonProgress: [LessonProgressRecord], practiceSessions: [PracticeSessionRecord], bests: [PatternBestRecord], preferredBpm: Int,
@@ -1836,7 +1838,8 @@ private struct MobileProgressTransfer: Codable {
          personalSongs: [MobileSong] = [], customGrooves: [PortableArchiveJSON] = [], trainerRounds: [TrainerRoundRecord] = [],
          trainerRoutine: PortableArchiveJSON? = nil, trainerCueSequences: [PortableArchiveJSON]? = nil,
          trainerCoachFeedback: [MobileTrainerCoachFeedback] = [], trainerTiming: [String: [PortableArchiveJSON]] = [:],
-         earTraining: [PortableArchiveJSON] = [], sightReading: PortableSightReading? = makePortableSightReading()) {
+         earTraining: [PortableArchiveJSON] = [], earTrainingPacks: [PortableArchiveJSON] = [],
+         setlists: [PortableArchiveJSON] = [], sightReading: PortableSightReading? = makePortableSightReading()) {
         let formatter = ISO8601DateFormatter()
         application = "Drum Hero"
         format = Self.formatID
@@ -1864,6 +1867,8 @@ private struct MobileProgressTransfer: Codable {
             return round
         }
         self.earTraining = earTraining.isEmpty ? nil : Array(earTraining.suffix(100))
+        self.earTrainingPacks = earTrainingPacks.isEmpty ? nil : Array(earTrainingPacks.suffix(100))
+        self.setlists = setlists.isEmpty ? nil : Array(setlists.suffix(100))
         self.sightReading = sightReading
         if !portableRounds.isEmpty || trainerRoutine != nil || trainerCueSequences?.isEmpty == false || !trainerCoachFeedback.isEmpty {
             trainerPractice = MobileTrainerPractice(rounds: portableRounds, routine: trainerRoutine,
@@ -1877,6 +1882,7 @@ private struct MobileProgressTransfer: Codable {
               validDate(exportedAt), (40...200).contains(preferredBpm),
               completedLessons.count <= 100, practiceSessions.count <= 100,
               (personalSongs?.count ?? 0) <= 200, (customGrooves?.count ?? 0) <= 100,
+              (earTrainingPacks?.count ?? 0) <= 100, (setlists?.count ?? 0) <= 100,
               (trainerPractice?.rounds.count ?? 0) <= 1_000, (trainerPractice?.cueSequences?.count ?? 0) <= 30,
               (trainerPractice?.coachFeedback?.count ?? 0) <= 100,
               guidedPracticeSession?.isValid() ?? true, weeklyGoal?.isValid() ?? true,
@@ -2005,6 +2011,8 @@ struct ProgressViewScreen: View {
     @AppStorage("drumHero.portableTrainerCoachFeedbackJSON") private var portableTrainerCoachFeedbackJSON = "[]"
     @AppStorage("drumHero.portableTrainerTimingJSON") private var portableTrainerTimingJSON = "{}"
     @AppStorage("drumHero.portableEarTrainingJSON") private var portableEarTrainingJSON = "[]"
+    @AppStorage("drumHero.portableEarTrainingPacksJSON") private var portableEarTrainingPacksJSON = "[]"
+    @AppStorage("drumHero.portableSetlistsJSON") private var portableSetlistsJSON = "[]"
     @Query private var lessonProgress: [LessonProgressRecord]
     @Query(sort: \PracticeSessionRecord.playedAt, order: .reverse) private var sessions: [PracticeSessionRecord]
     @Query(sort: \TrainerRoundRecord.playedAt, order: .reverse) private var rounds: [TrainerRoundRecord]
@@ -2098,19 +2106,23 @@ struct ProgressViewScreen: View {
                     }
                 }
                 Section("Move learning progress between web and iOS") {
-                    Text("Move completed lessons, Practice Pad results, Trainer summaries and optional hit timing, ear-training results, sight-reading history and custom reading templates, personal routines, saved cue sequences, coach notes, personal songs, custom grooves, preferred tempo, a paused guided session, and a weekly goal between web and iOS. Audio recordings and device calibration stay local; inspect exported files before sharing.")
+                    Text("Move completed lessons, Practice Pad results, Trainer summaries and optional hit timing, ear-training results, sight-reading history and custom reading templates, personal routines, saved cue sequences, coach notes, personal songs, custom grooves, preferred tempo, a paused guided session, and a weekly goal between platforms. Android listening packs and score-bar setlists are kept in the archive for return to Android. Audio recordings and device calibration stay local; inspect exported files before sharing.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Export learning archive", systemImage: "square.and.arrow.up") {
                         do {
                             let portableGrooves = (try? JSONDecoder().decode([PortableArchiveJSON].self, from: Data(portableCustomGroovesJSON.utf8))) ?? []
                             let portableEarHistory = decodePortableJSONArray(portableEarTrainingJSON) ?? []
+                            let portableEarPacks = decodePortableJSONArray(portableEarTrainingPacksJSON) ?? []
+                            let portableSetlists = decodePortableJSONArray(portableSetlistsJSON) ?? []
                             let transfer = MobileProgressTransfer(lessonProgress: lessonProgress, practiceSessions: sessions, bests: bests, preferredBpm: preferredBpm,
                                 guidedPracticeSession: decodedGuidedPracticeSession, weeklyGoal: decodedWeeklyGoal,
                                 personalSongs: personalSongs.compactMap(\.song), customGrooves: portableGrooves, trainerRounds: rounds,
                                 trainerRoutine: decodePortableJSON(portableTrainerRoutineJSON),
                                 trainerCueSequences: decodePortableJSONArray(portableTrainerCueSequencesJSON),
                                 trainerCoachFeedback: decodedPortableTrainerFeedback,
-                                trainerTiming: decodePortableTimingMap(portableTrainerTimingJSON), earTraining: portableEarHistory)
+                                trainerTiming: decodePortableTimingMap(portableTrainerTimingJSON), earTraining: portableEarHistory,
+                                earTrainingPacks: portableEarPacks,
+                                setlists: portableSetlists)
                             transferDocument = try MobileProgressTransferDocument(transfer: transfer)
                             isTransferExporting = true
                         } catch { backupMessage = "Could not prepare the learning archive: \(error.localizedDescription)" }
@@ -2241,7 +2253,8 @@ struct ProgressViewScreen: View {
             let sessionNote = transfer.guidedPracticeSession == nil ? "" : " A paused guided session is included."
             let goalNote = transfer.weeklyGoal == nil ? "" : " A weekly goal is included."
             let sightNote = transfer.sightReading?.attempts?.count ?? 0
-            backupMessage = "Learning archive loaded for review. Your current data has not changed.\(sessionNote)\(goalNote)\(sightNote > 0 ? " \(sightNote) sight-reading attempts are included." : "")"
+            let learningToolsNote = (transfer.earTrainingPacks?.count ?? 0) + (transfer.setlists?.count ?? 0)
+            backupMessage = "Learning archive loaded for review. Your current data has not changed.\(sessionNote)\(goalNote)\(sightNote > 0 ? " \(sightNote) sight-reading attempts are included." : "")\(learningToolsNote > 0 ? " Android listening packs and score-bar setlists will be preserved for a later export." : "")"
         } catch { backupMessage = error.localizedDescription }
     }
 
@@ -2378,6 +2391,16 @@ struct ProgressViewScreen: View {
                let earData = try? JSONEncoder().encode(mergePortableArchiveItems(decodePortableJSONArray(portableEarTrainingJSON) ?? [], earTraining, limit: 100)),
                let earJSON = String(data: earData, encoding: .utf8) {
                 portableEarTrainingJSON = earJSON
+            }
+            if let earTrainingPacks = transfer.transfer.earTrainingPacks, !earTrainingPacks.isEmpty,
+               let packData = try? JSONEncoder().encode(mergePortableArchiveItems(decodePortableJSONArray(portableEarTrainingPacksJSON) ?? [], earTrainingPacks, limit: 100)),
+               let packJSON = String(data: packData, encoding: .utf8) {
+                portableEarTrainingPacksJSON = packJSON
+            }
+            if let setlists = transfer.transfer.setlists, !setlists.isEmpty,
+               let setlistData = try? JSONEncoder().encode(mergePortableArchiveItems(decodePortableJSONArray(portableSetlistsJSON) ?? [], setlists, limit: 100)),
+               let setlistJSON = String(data: setlistData, encoding: .utf8) {
+                portableSetlistsJSON = setlistJSON
             }
 
             if !transfer.sightAttempts.isEmpty {

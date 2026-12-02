@@ -295,7 +295,7 @@ export function DrumStaffNotation({ frame, showRhythmStems = true, improvisation
   </section>;
 }
 
-export function TrainerNotationView({ pattern, currentStep, meter: meterOverride, showRhythmStems = true, compact = false, editor, tupletLabel: tupletLabelOverride, grouping, feedback, barActions }: { pattern: PracticePattern; currentStep?: number; meter?: string; showRhythmStems?: boolean; compact?: boolean; editor?: { instrument: TrainerVoice; onToggle: (step: number) => void; isActive: (step: number) => boolean; isEnabled: (step: number) => boolean; label?: (step: number, active: boolean) => string }; tupletLabel?: string; grouping?: number[]; feedback?: Array<{ instrument: TrainerVoice; step: number; review: NonNullable<DrumNotationEvent["review"]>; count?: number }>; barActions?: { selectedBar?: number; onSelect: (bar: number) => void } }) {
+export function TrainerNotationView({ pattern, currentStep, meter: meterOverride, showRhythmStems = true, compact = false, editor, tupletLabel: tupletLabelOverride, grouping, feedback, attemptHits, barActions }: { pattern: PracticePattern; currentStep?: number; meter?: string; showRhythmStems?: boolean; compact?: boolean; editor?: { instrument: TrainerVoice; onToggle: (step: number) => void; isActive: (step: number) => boolean; isEnabled: (step: number) => boolean; label?: (step: number, active: boolean) => string }; tupletLabel?: string; grouping?: number[]; feedback?: Array<{ instrument: TrainerVoice; step: number; review: NonNullable<DrumNotationEvent["review"]>; count?: number }>; attemptHits?: Array<{ instrument: TrainerVoice; step: number; rating: "great" | "good" | "extra"; offsetMs: number | null; velocity?: number }>; barActions?: { selectedBar?: number; onSelect: (bar: number) => void } }) {
   const { t } = useLocalization();
   const stepsPerBeat = pattern.subdivision / 4;
   const totalSteps = Math.max(1, Math.round(pattern.beats * stepsPerBeat));
@@ -355,6 +355,9 @@ export function TrainerNotationView({ pattern, currentStep, meter: meterOverride
         const primary = mark.find(item => item.review === "violation") ?? mark.find(item => item.review === "missed") ?? mark.find(item => item.review === "early" || item.review === "late") ?? mark.find(item => item.review === "matched");
         return { ...hit, step: hit.step, instrument: hit.instrument, source: "reference" as const, articulation: hit.midiArticulationTarget ?? hit.articulation, velocityTarget: hit.velocityTarget, flagCount: hit.flagCount ?? flagCount, ...(primary ? { review: primary.review, ...(primary.count ? { count: primary.count } : {}) } : {}) };
       }),
+      ...(attemptHits ?? []).map(hit => ({ instrument: hit.instrument, step: hit.step, source: "played" as const,
+        review: hit.rating === "extra" ? "violation" as const : "matched" as const,
+        ...(hit.offsetMs === null ? {} : { timingOffsetMs: hit.offsetMs }), ...(hit.velocity === undefined ? {} : { velocity: hit.velocity }), flagCount })),
       ...(feedback ?? []).filter(item => item.review === "violation").map(item => ({ step: item.step, instrument: item.instrument, source: "played" as const, review: "violation" as const, ...(item.count ? { count: item.count } : {}), flagCount })),
     ],
     editor,
