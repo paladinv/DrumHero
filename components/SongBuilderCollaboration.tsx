@@ -237,7 +237,7 @@ export function SongBuilderCollaboration({ song, sectionId, partId, cursor, tran
       <span>{transportLeader ? "You are leading the shared rehearsal" : remoteLeaderName ? followingRemote ? `${remoteLeaderName} is leading the shared rehearsal` : `${remoteLeaderName} is available to follow` : "No shared rehearsal leader"}</span>
       <button type="button" aria-pressed={transportLeader} onClick={() => { onStopFollowing(); setFollowingRemote(false); setTransportLeader(true); }}>{transportLeader ? "Leading playback" : "Lead shared rehearsal"}</button>
       {(transportLeader || (remoteLeaderName && followingRemote)) && <button type="button" aria-pressed={!followingRemote} onClick={() => { onStopFollowing(); setTransportLeader(false); setFollowingRemote(false); }}>Follow local playback</button>}
-      {!transportLeader && !followingRemote && remoteLeaderName && <button type="button" aria-pressed={followingRemote} onClick={() => { setFollowingRemote(true); const latest = lastRemoteTransportRef.current; if (latest) onRemoteTransport(latest); }}>Follow {remoteLeaderName}'s rehearsal</button>}
+      {!transportLeader && !followingRemote && remoteLeaderName && <button type="button" aria-pressed={followingRemote} onClick={() => { setFollowingRemote(true); const latest = lastRemoteTransportRef.current; if (latest) onRemoteTransport(latest); }}>Follow {remoteLeaderName}’s rehearsal</button>}
     </div>
     {collaborators.length > 0 && <ul>{collaborators.map(person => {
       const section = song.sections.find(item => item.id === person.sectionId);

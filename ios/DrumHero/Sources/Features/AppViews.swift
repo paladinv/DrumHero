@@ -703,9 +703,6 @@ struct TrainerView: View {
             .accessibilityHint("Tap to play and score the \(voice.title)")
             .accessibilityIdentifier("trainer.pad.\(voice.rawValue)")
     }
-    private var languageSettingsToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) { LanguageSettingsButton() }
-    }
     private var midiInputOffsetMs: Double { NativeMIDICalibration.correction(for: selectedMidiSourceID) }
     private var activeInputProfile: String {
         if inputMode == "MIDI" { return selectedMidiSourceID }
@@ -944,7 +941,11 @@ struct TrainerView: View {
                 if initialAdaptation == "single-voice" { adaptation = "One voice / reduced reach" }
             }
             .onChange(of: inputMode) { _, selected in if selected != "Microphone" { microphoneInput.stop() } }
-            .toolbar { languageSettingsToolbar }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    LanguageSettingsButton()
+                }
+            }
             .confirmationDialog("How did that repetition feel?", isPresented: $pendingRating, titleVisibility: .visible) {
                 ForEach(TrainerRating.allCases) { rating in Button(rating.title) { record(rating) } }
             }

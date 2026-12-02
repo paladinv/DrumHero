@@ -13,9 +13,9 @@ function loadTypeScriptModule(filename) {
   const output = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
-  const module = { exports: {} };
-  vm.runInNewContext(output, { module, exports: module.exports }, { filename });
-  return module.exports;
+  const commonJsModule = { exports: {} };
+  vm.runInNewContext(output, { module: commonJsModule, exports: commonJsModule.exports }, { filename });
+  return commonJsModule.exports;
 }
 
 const translateAppCopy = loadTypeScriptModule(path.join(root, "lib/app-copy.ts")).translateAppCopy;
