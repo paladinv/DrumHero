@@ -21,6 +21,7 @@
     <string name="song_read_score">Read score</string>
     <string name="song_hide_score">Hide score</string>
     <string name="song_practice_bar">Practice bar %1$d</string>
+    <string name="song_bar_last_practice">Last scored practice · %1$d%% accuracy · %2$s</string>
     <string name="recording_title">Practice recordings</string>
     <string name="recording_back_tools">Back to tools</string>
     <string name="recording_score_link_next">Link the next take to a score (optional)</string>

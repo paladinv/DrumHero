@@ -21,6 +21,7 @@
     <string name="song_read_score">Notation lesen</string>
     <string name="song_hide_score">Notation ausblenden</string>
     <string name="song_practice_bar">Takt %1$d üben</string>
+    <string name="song_bar_last_practice">Letzte bewertete Übung · %1$d%% Genauigkeit · %2$s</string>
     <string name="recording_title">Übungsaufnahmen</string>
     <string name="recording_back_tools">Zurück zu den Werkzeugen</string>
     <string name="recording_score_link_next">Nächste Aufnahme mit einer Notation verknüpfen (optional)</string>

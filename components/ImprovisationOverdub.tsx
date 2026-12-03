@@ -20,7 +20,7 @@ function readProjects(raw: string | null): OverdubProject[] {
       const project = item as Partial<OverdubProject>;
       if (typeof project.id !== "string" || typeof project.name !== "string" || typeof project.createdAt !== "string" || typeof project.meter !== "string" || !Number.isInteger(project.bars) || !Number.isFinite(project.bpm) || !Array.isArray(project.layers)) return [];
       const layers = project.layers.slice(0, 8).flatMap(layer => layer && typeof layer.id === "string" && typeof layer.takeId === "string" && Number.isInteger(layer.phrase) && layer.phrase >= 0 ? [{ id: layer.id, takeId: layer.takeId, phrase: layer.phrase, muted: layer.muted === true }] : []);
-      return [{ id: project.id, name: project.name.slice(0, 80), createdAt: project.createdAt, meter: project.meter, bars: Math.max(2, Math.min(8, project.bars!)), bpm: Math.max(40, Math.min(200, project.bpm!)), layers }];
+      return [{ id: project.id, name: project.name.slice(0, 80), createdAt: project.createdAt, meter: project.meter, bars: Math.max(1, Math.min(8, project.bars!)), bpm: Math.max(40, Math.min(200, project.bpm!)), layers }];
     });
   } catch { return []; }
 }

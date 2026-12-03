@@ -1,6 +1,6 @@
 "use client";
 
-import { IMPROVISATION_KEY, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY } from "@/lib/improvisation";
+import { IMPROVISATION_KEY, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_REVIEW_QUEUE_KEY, IMPROVISATION_MIDI_SEATS_KEY, IMPROVISATION_TOUCH_DYNAMICS_KEY } from "@/lib/improvisation";
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -267,7 +267,7 @@ export function TeacherModePanel() {
       const recordingIds = [...songLibrary.recordings, ...(songLibrary.referenceTracks ?? [])].filter((item) => item.learnerId === profileId).map((item) => item.id);
       await Promise.all(recordingIds.map((id) => deleteTake(id)));
       writeSongLibrary(removeSongLibraryLearner(songLibrary, profileId));
-      localStorage.removeItem(learnerStorageKey(STORAGE_KEY, profileId)); localStorage.removeItem(trainerStorageKey(profileId)); for (const key of [IMPROVISATION_KEY, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY]) localStorage.removeItem(learnerStorageKey(key, profileId));
+      localStorage.removeItem(learnerStorageKey(STORAGE_KEY, profileId)); localStorage.removeItem(trainerStorageKey(profileId)); for (const key of [IMPROVISATION_KEY, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_REVIEW_QUEUE_KEY, `${IMPROVISATION_REVIEW_QUEUE_KEY}:schedule`, IMPROVISATION_MIDI_SEATS_KEY, IMPROVISATION_TOUCH_DYNAMICS_KEY]) localStorage.removeItem(learnerStorageKey(key, profileId));
       localStorage.setItem(LEARNER_PROFILES_KEY, JSON.stringify(nextProfiles.filter((item) => item.id !== "default")));
       localStorage.setItem(ASSIGNMENTS_KEY, JSON.stringify({ version: 1, assignments: nextAssignments }));
       localStorage.setItem(TEACHER_PROGRESS_REPORT_KEY, JSON.stringify(nextSharedReports));

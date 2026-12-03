@@ -21,6 +21,7 @@
     <string name="song_read_score">Leer partitura</string>
     <string name="song_hide_score">Ocultar partitura</string>
     <string name="song_practice_bar">Practicar compás %1$d</string>
+    <string name="song_bar_last_practice">Última práctica puntuada · %1$d%% de precisión · %2$s</string>
     <string name="recording_title">Grabaciones de práctica</string>
     <string name="recording_back_tools">Volver a herramientas</string>
     <string name="recording_score_link_next">Vincular la próxima toma a una partitura (opcional)</string>

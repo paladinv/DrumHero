@@ -23,6 +23,7 @@ type Props = {
   onApplyTempo: (bpm: number) => void;
   onApplyHits: (hits: DrumPart["hits"]) => void;
   onApplyArrangementHits: (groups: ArrangementHitSuggestion[]) => void;
+  onCreateNotationDraft: (analysis: BackingAudioAnalysis, downbeatSeconds: number, structure: ReferenceStructureSegment[]) => void;
   onAnchorsChange: (anchors: TempoAnchor[]) => void;
   onApplyStructure: (segments: ReferenceStructureSegment[]) => void;
   songBpm: number;
@@ -32,7 +33,7 @@ type Props = {
 const candidateKey = (hit: BackingAudioAnalysis["hits"][number]) => `${hit.timeSeconds.toFixed(3)}:${hit.voice}`;
 
 export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(function SongBuilderBackingTrack(
-  { songId, targetPart, bars, anchors, onApplyTempo, onApplyHits, onApplyArrangementHits, onAnchorsChange, onApplyStructure, songBpm, songMeter },
+  { songId, targetPart, bars, anchors, onApplyTempo, onApplyHits, onApplyArrangementHits, onCreateNotationDraft, onAnchorsChange, onApplyStructure, songBpm, songMeter },
   ref,
 ) {
   const { t } = useLocalization();
@@ -406,7 +407,9 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
           <div className="song-builder-actions">
             <button type="button" onClick={() => onApplyTempo(analysis.bpm)}>{t("Use estimated BPM for song tempo")}</button>
             <button type="button" onClick={() => void change({ ...track, downbeat: analysis.firstBeatSeconds })}>{t("Align backing to estimated first beat")}</button>
+            <button type="button" disabled={!reviewedAnalysis?.hits.length} onClick={() => onCreateNotationDraft(reviewedAnalysis!, track.downbeat, structureSuggestions)}>{t("Create notation draft from reviewed audio")}</button>
           </div>
+          <p>{t("The draft follows your selected meter, tempo, and downbeat. It uses the kept transient guesses, split into score measures, and remains editable. Review every note before practice or sharing.")}</p>
           <p>{targetPart
             ? t("Preview for {part}: {count} snapped notes in its first pattern-length window.", { part: targetPart.name, count: suggestions.length })
             : t("Select a pattern to preview and add detected hits.")}</p>

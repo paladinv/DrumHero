@@ -6,6 +6,7 @@ import type { User } from "@supabase/supabase-js";
 import { getSongCloudClient, songCloudConfigured } from "@/lib/song-cloud";
 import { EAR_HISTORY_KEY, parseEarHistory } from "@/lib/ear-training";
 import { learnerProfileIdFromBrowser, learnerStorageKey } from "@/lib/learner-profiles";
+import { normalizeTeacherCoursePack, readTeacherCoursePacks, TEACHER_COURSE_FORMAT, TEACHER_COURSE_MAX_STEPS, writeTeacherCoursePacks, type TeacherCourseActivity, type TeacherCoursePack, type TeacherCourseStep } from "@/lib/teacher-course-packs";
 import { EarTrainingClassroomLive } from "@/components/EarTrainingClassroomLive";
 
 type Classroom = { id: string; name: string; owner_id: string; created_at: string };
@@ -77,6 +78,16 @@ function messageFrom(error: unknown) {
   return message;
 }
 
+function classroomAssignmentOrder(first: Assignment, second: Assignment) {
+  const parseCourseStep = (title: string) => {
+    const match = title.match(/^(.*?) v(\d+) · (\d+)\/(\d+) · /);
+    return match ? { title: match[1] ?? "", revision: Number(match[2]), step: Number(match[3]) } : null;
+  };
+  const a = parseCourseStep(first.title), b = parseCourseStep(second.title);
+  if (a && b && a.title === b.title) return b.revision - a.revision || a.step - b.step;
+  return second.created_at.localeCompare(first.created_at) || first.title.localeCompare(second.title);
+}
+
 export function TeacherClassroomGroups() {
   const [client, setClient] = useState<ReturnType<typeof getSongCloudClient>>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -92,6 +103,12 @@ export function TeacherClassroomGroups() {
   const [assignmentActivity, setAssignmentActivity] = useState<string>("/practice");
   const [assignmentInstructions, setAssignmentInstructions] = useState("");
   const [assignmentDueAt, setAssignmentDueAt] = useState("");
+  const [coursePacks, setCoursePacks] = useState<TeacherCoursePack[]>([]);
+  const [courseId, setCourseId] = useState("");
+  const [courseTitle, setCourseTitle] = useState("");
+  const [courseSummary, setCourseSummary] = useState("");
+  const [courseDueAt, setCourseDueAt] = useState("");
+  const [courseSteps, setCourseSteps] = useState<TeacherCourseStep[]>([{ id: "step-1", title: "", activity: "/learn", instructions: "", successCriteria: "" }]);
   const [submissionDrafts, setSubmissionDrafts] = useState<Record<string, string>>({});
   const [shareEarScores, setShareEarScores] = useState<Record<string, boolean>>({});
   const [inviteNotice, setInviteNotice] = useState<InviteNotice | null>(null);
@@ -100,10 +117,16 @@ export function TeacherClassroomGroups() {
   const [message, setMessage] = useState("");
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const classroomPanel = useRef<HTMLDetailsElement | null>(null);
+  const courseImportInput = useRef<HTMLInputElement | null>(null);
   const classroomPanelOpen = useRef(false);
   const autoRefreshInFlight = useRef(false);
 
   useEffect(() => { setClient(getSongCloudClient()); }, []);
+
+  useEffect(() => {
+    if (!user) { setCoursePacks([]); return; }
+    setCoursePacks(readTeacherCoursePacks(user.id));
+  }, [user]);
 
   useEffect(() => {
     if (!client) return;
@@ -230,6 +253,155 @@ export function TeacherClassroomGroups() {
     finally { setBusy(false); }
   };
 
+  const buildCoursePack = () => {
+    const existing = coursePacks.find(pack => pack.id === courseId);
+    const now = new Date().toISOString();
+    return normalizeTeacherCoursePack({
+      format: TEACHER_COURSE_FORMAT,
+      version: 1,
+      id: existing?.id ?? crypto.randomUUID(),
+      title: courseTitle,
+      summary: courseSummary,
+      revision: (existing?.revision ?? 0) + 1,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      steps: courseSteps,
+    });
+  };
+
+  const saveCourseTemplate = () => {
+    if (!user) return null;
+    if (!coursePacks.some(pack => pack.id === courseId) && coursePacks.length >= 20) {
+      setMessage("This account already has 20 local course templates. Remove one before saving another.");
+      return null;
+    }
+    const pack = buildCoursePack();
+    if (!pack) { setMessage(`A course needs a title and 2 to ${TEACHER_COURSE_MAX_STEPS} valid steps.`); return null; }
+    try {
+      const next = [pack, ...coursePacks.filter(item => item.id !== pack.id)].slice(0, 20);
+      writeTeacherCoursePacks(user.id, next);
+      setCoursePacks(next);
+      setCourseId(pack.id);
+      setMessage(`Saved “${pack.title}” as local template v${pack.revision}.`);
+      return pack;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not save this course template on this device.");
+      return null;
+    }
+  };
+
+  const startNewCourse = () => {
+    setCourseId(""); setCourseTitle(""); setCourseSummary(""); setCourseDueAt("");
+    setCourseSteps([{ id: crypto.randomUUID(), title: "", activity: "/learn", instructions: "", successCriteria: "" }]);
+  };
+
+  const loadCourseTemplate = (id: string) => {
+    setCourseId(id);
+    setCourseDueAt("");
+    const pack = coursePacks.find(item => item.id === id);
+    if (!pack) { startNewCourse(); return; }
+    setCourseTitle(pack.title); setCourseSummary(pack.summary);
+    setCourseSteps(pack.steps.map(step => ({ ...step })));
+    setMessage(`Loaded “${pack.title}” template v${pack.revision}. Saving or publishing creates the next revision.`);
+  };
+
+  const moveCourseStep = (index: number, offset: -1 | 1) => {
+    setCourseSteps(current => {
+      const nextIndex = index + offset;
+      if (nextIndex < 0 || nextIndex >= current.length) return current;
+      const next = [...current];
+      const [step] = next.splice(index, 1);
+      if (!step) return current;
+      next.splice(nextIndex, 0, step);
+      return next;
+    });
+  };
+
+  const importCourseTemplate = async (file?: File) => {
+    if (!file || !user) return;
+    setMessage("");
+    try {
+      if (coursePacks.length >= 20) throw new Error("This account already has 20 local course templates. Remove one before importing another.");
+      if (file.size > 250_000) throw new Error("Course template files must be 250 KB or smaller.");
+      const parsed: unknown = JSON.parse(await file.text());
+      const imported = normalizeTeacherCoursePack(parsed);
+      if (!imported) throw new Error("This file is not a supported course template or contains invalid steps.");
+      const now = new Date().toISOString();
+      const copy = normalizeTeacherCoursePack({
+        ...imported,
+        id: crypto.randomUUID(),
+        title: `${imported.title} copy`.slice(0, 80),
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (!copy) throw new Error("Could not prepare a copy of this course template.");
+      const next = [copy, ...coursePacks].slice(0, 20);
+      writeTeacherCoursePacks(user.id, next);
+      setCoursePacks(next); setCourseId(copy.id); setCourseTitle(copy.title);
+      setCourseSummary(copy.summary); setCourseSteps(copy.steps); setCourseDueAt("");
+      setMessage(`Imported “${copy.title}” as a new local template.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not import this course template.");
+    }
+  };
+
+  const deleteCourseTemplate = () => {
+    if (!user || !courseId) return;
+    const target = coursePacks.find(pack => pack.id === courseId);
+    if (!target || !window.confirm(`Remove the local template “${target.title}” v${target.revision}? Published classroom assignments will remain.`)) return;
+    try {
+      const next = coursePacks.filter(pack => pack.id !== courseId);
+      writeTeacherCoursePacks(user.id, next);
+      setCoursePacks(next);
+      startNewCourse();
+      setMessage("Local course template removed. Any published classroom assignments remain.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not remove this local course template.");
+    }
+  };
+
+  const downloadCourseTemplate = () => {
+    const pack = buildCoursePack();
+    if (!pack) { setMessage(`Add a course title and 2 to ${TEACHER_COURSE_MAX_STEPS} valid steps before exporting.`); return; }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" }));
+    const anchor = document.createElement("a");
+    anchor.href = url; anchor.download = `${pack.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "drum-hero-course"}-v${pack.revision}.json`;
+    document.body.appendChild(anchor); anchor.click(); anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setMessage(`Downloaded “${pack.title}” course template v${pack.revision}.`);
+  };
+
+  const publishCourse = async (classroom: Classroom) => {
+    if (!client || !user) return;
+    setBusy(true); setMessage("");
+    try {
+      const pack = buildCoursePack();
+      if (!pack) throw new Error(`A course needs a title and 2 to ${TEACHER_COURSE_MAX_STEPS} valid steps.`);
+      if (!coursePacks.some(item => item.id === pack.id) && coursePacks.length >= 20) throw new Error("This account already has 20 local course templates. Remove one before publishing another.");
+      if (pack.steps.some(step => [pack.summary, step.instructions, step.successCriteria ? `Success criteria: ${step.successCriteria}` : ""].filter(Boolean).join("\n\n").length > 1000)) {
+        throw new Error("The course summary and each step’s instructions must fit the 1,000-character classroom limit.");
+      }
+      const rows = pack.steps.map((step, index) => ({
+        classroom_id: classroom.id,
+        created_by: user.id,
+        title: `${pack.title.slice(0, 46)} v${pack.revision} · ${index + 1}/${pack.steps.length} · ${step.title.slice(0, 28)}`.slice(0, 100),
+        activity: step.activity,
+        instructions: [pack.summary, step.instructions, step.successCriteria ? `Success criteria: ${step.successCriteria}` : ""].filter(Boolean).join("\n\n"),
+        due_at: courseDueAt || null,
+      }));
+      const { error } = await client.from("drum_classroom_assignments").insert(rows);
+      if (error) throw error;
+      const next = [pack, ...coursePacks.filter(item => item.id !== pack.id)].slice(0, 20);
+      let templateSaved = true;
+      try { writeTeacherCoursePacks(user.id, next); setCoursePacks(next); setCourseId(pack.id); }
+      catch { templateSaved = false; }
+      setMessage(`Published “${pack.title}” v${pack.revision} as ${pack.steps.length} ordered assignments to ${classroom.name}. Learners submit each step separately.${templateSaved ? "" : " This device could not save the reusable template; download a JSON copy to keep it."}`);
+      await refresh();
+    } catch (error) { setMessage(messageFrom(error)); }
+    finally { setBusy(false); }
+  };
+
   const submitCompletion = async (assignment: Assignment) => {
     if (!client || !user) return;
     setBusy(true); setMessage("");
@@ -304,7 +476,7 @@ export function TeacherClassroomGroups() {
 
   return <details ref={classroomPanel} className="teacher-classroom-groups" onToggle={(event) => { classroomPanelOpen.current = event.currentTarget.open; }}>
     <summary>Shared classrooms and assignments</summary>
-    <p>Sign in with the account panel on this Progress page to create or join a classroom. Only classroom names, assignment titles, due dates, member display names, and short completion notes are shared. Live rhythm rooms temporarily share connected member display names and a teacher-selected lesson cue with classroom members. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
+    <p>Sign in with the account panel on this Progress page to create or join a classroom. Classroom data includes names, assignment activities and instructions, due dates, member display names, and learner completion timestamps and notes. Course templates stay on this device unless you download and share them; publishing a course shares each numbered step as a classroom assignment. Live rhythm rooms temporarily share connected member display names and a teacher-selected lesson cue with classroom members. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
     {user ? <>
       <p>Signed in as {user.email ?? "your account"}. Your classroom access is tied to this account.</p>
       <div className="teacher-classroom-forms">
@@ -327,7 +499,7 @@ export function TeacherClassroomGroups() {
         const isOwner = classroom.owner_id === user.id;
         const ownMembership = members.find((member) => member.classroom_id === classroom.id && member.user_id === user.id);
         const roomMembers = members.filter((member) => member.classroom_id === classroom.id);
-        const roomAssignments = assignments.filter((assignment) => assignment.classroom_id === classroom.id);
+        const roomAssignments = assignments.filter((assignment) => assignment.classroom_id === classroom.id).sort(classroomAssignmentOrder);
         const inviteForRoom = inviteNotice?.classroomId === classroom.id;
         return <article className="teacher-classroom-card" key={classroom.id}>
           <div className="teacher-classroom-heading"><div><h3>{classroom.name}</h3><p>{isOwner ? `Teacher · ${roomMembers.length} learner${roomMembers.length === 1 ? "" : "s"}` : `Learner · ${ownMembership?.display_name ?? "member"}`}</p></div>
@@ -337,6 +509,26 @@ export function TeacherClassroomGroups() {
           {inviteForRoom && <p>The invite code is displayed above. Rotating the code invalidates the old one.</p>}
           {isOwner && <>
             <details className="teacher-classroom-members"><summary>Learners · {roomMembers.length}</summary>{roomMembers.length ? <ul>{roomMembers.map((member) => <li key={member.user_id}><span>{member.display_name}</span><button type="button" className="button-secondary" onClick={() => void removeMember(classroom, member)} disabled={busy}>Remove</button></li>)}</ul> : <p>No learners have joined.</p>}</details>
+            <details className="teacher-course-builder">
+              <summary>Build a sequenced course</summary>
+              <p>Arrange 2–{TEACHER_COURSE_MAX_STEPS} activities into an ordered course. Publishing creates numbered classroom assignments, so learners can complete and submit each step separately. Templates and audio stay on this device unless you download and share a JSON template yourself.</p>
+              <div className="teacher-classroom-assignment-form">
+                <label>Saved course templates on this device<select value={courseId} onChange={event => loadCourseTemplate(event.target.value)}><option value="">New course</option>{coursePacks.map(pack => <option key={pack.id} value={pack.id}>{pack.title} · v{pack.revision}</option>)}</select></label>
+                <div className="teacher-classroom-actions"><button type="button" className="button-secondary" onClick={startNewCourse} disabled={busy}>New course</button><button type="button" className="button-secondary" onClick={() => courseImportInput.current?.click()} disabled={busy}>Import JSON template</button><button type="button" className="button-secondary" onClick={downloadCourseTemplate} disabled={busy}>Download JSON template</button>{courseId && <button type="button" className="button-secondary" onClick={deleteCourseTemplate} disabled={busy}>Remove local template</button>}<input ref={courseImportInput} type="file" accept="application/json,.json" hidden aria-label="Import teacher course JSON template" onChange={event => { const file = event.target.files?.[0]; void importCourseTemplate(file); event.target.value = ""; }} /></div>
+                <label>Course title<input value={courseTitle} onChange={event => setCourseTitle(event.target.value)} maxLength={80} required /></label>
+                <label>Course overview<textarea value={courseSummary} onChange={event => setCourseSummary(event.target.value)} maxLength={500} rows={2} /></label>
+                {courseSteps.map((step, index) => <fieldset className="teacher-course-step" key={step.id}>
+                  <legend>Step {index + 1} of {courseSteps.length}</legend>
+                  <label>Step title<input value={step.title} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, title: event.target.value } : item))} maxLength={80} required /></label>
+                  <label>Activity<select value={step.activity} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, activity: event.target.value as TeacherCourseActivity } : item))}>{activities.map(([path, label]) => <option key={path} value={path}>{label}</option>)}</select></label>
+                  <label>Instructions<textarea value={step.instructions} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, instructions: event.target.value } : item))} maxLength={1000} rows={2} /></label>
+                  <label>Success criteria<textarea value={step.successCriteria} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, successCriteria: event.target.value } : item))} maxLength={400} rows={2} placeholder="Describe what a learner should be able to play or explain." /></label>
+                  <div className="teacher-classroom-actions"><button type="button" className="button-secondary" onClick={() => moveCourseStep(index, -1)} disabled={busy || index === 0}>Move up</button><button type="button" className="button-secondary" onClick={() => moveCourseStep(index, 1)} disabled={busy || index === courseSteps.length - 1}>Move down</button><button type="button" className="button-secondary" onClick={() => setCourseSteps(current => current.length > 1 ? current.filter(item => item.id !== step.id) : current)} disabled={busy || courseSteps.length <= 1}>Remove step</button></div>
+                </fieldset>)}
+                <div className="teacher-classroom-actions"><button type="button" className="button-secondary" onClick={() => setCourseSteps(current => current.length < TEACHER_COURSE_MAX_STEPS ? [...current, { id: crypto.randomUUID(), title: "", activity: "/learn", instructions: "", successCriteria: "" }] : current)} disabled={busy || courseSteps.length >= TEACHER_COURSE_MAX_STEPS}>Add course step</button><label>Due date for all steps<input type="date" value={courseDueAt} onChange={event => setCourseDueAt(event.target.value)} /></label></div>
+                <div className="teacher-classroom-actions"><button type="button" className="button-secondary" onClick={saveCourseTemplate} disabled={busy}>Save reusable template</button><button type="button" onClick={() => void publishCourse(classroom)} disabled={busy || !courseTitle.trim() || courseSteps.length < 2}>Publish course to this classroom</button></div>
+              </div>
+            </details>
             <form className="teacher-classroom-assignment-form" onSubmit={(event) => void createAssignment(event, classroom)}>
               <h4>Assign work</h4>
               <label>Assignment title<input value={assignmentTitle} onChange={(event) => setAssignmentTitle(event.target.value)} maxLength={100} required /></label>

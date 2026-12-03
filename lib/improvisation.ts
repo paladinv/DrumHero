@@ -5,6 +5,9 @@ import { normalizeDrumMix } from './song-builder-settings';
 export const IMPROVISATION_KEY = 'drum-hero:improvisation:v1';
 export const IMPROVISATION_WORKSPACE_KEY = 'drum-hero:improvisation-workspace:v1';
 export const IMPROVISATION_TAKES_KEY = 'drum-hero:improvisation-takes:v1';
+export const IMPROVISATION_REVIEW_QUEUE_KEY = 'drum-hero:improvisation-review-queue:v1';
+export const IMPROVISATION_MIDI_SEATS_KEY = 'drum-hero:improvisation-midi-seats:v1';
+export const IMPROVISATION_TOUCH_DYNAMICS_KEY = 'drum-hero:improvisation-touch-dynamics:v1';
 export const BASIC_PROMPTS = ['free', 'backbeat', 'two-voices', 'space'] as const;
 export const IMPROVISATION_PROMPTS = [...BASIC_PROMPTS, 'motif', 'dynamics', 'rhythm', 'resolution'] as const;
 export const IMPROVISATION_STYLES = ['rock', 'funk', 'shuffle', 'blues', 'jazz'] as const;
@@ -14,12 +17,12 @@ export const REFLECTION_QUESTIONS = { free: 'What musical idea would you like to
 export type ImprovisationPrompt = typeof IMPROVISATION_PROMPTS[number];
 export type ImprovisationInput = 'keyboard' | 'touch' | 'midi' | 'unscored';
 export type ImprovisationStyle = typeof IMPROVISATION_STYLES[number];
-export type ImprovisationMotifTask = { name: string; meter: typeof IMPROVISATION_METERS[number]; bars: 2 | 4 | 8; hits: Array<{ step: number; instrument: TrainerVoice }> };
+export type ImprovisationMotifTask = { name: string; meter: typeof IMPROVISATION_METERS[number]; bars: 1 | 2 | 4 | 8; hits: Array<{ step: number; instrument: TrainerVoice }> };
 export type ImprovisationSettings = {
   mode: 'trading' | 'guided' | 'duet' | 'ensemble'; meter: typeof IMPROVISATION_METERS[number]; bpm: number; phrases: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; prompt: ImprovisationPrompt; cyclePrompts: boolean; bass: boolean; clickLevel: number;
-  developmentOffset: number; challenge: 'none' | 'echo' | 'ending' | 'orchestrate' | 'development' | 'cross-3-2' | 'cross-5-4' | 'custom'; customChallenge: { hits: Array<{ step: number; instrument: Instrument }>; rests: number[]; allowed: Instrument[] }; answerVoice: Instrument; clickTraining: 'steady' | 'alternate' | 'fade'; progression: 'style' | 'one-chord' | 'blues' | 'pop' | 'jazz'; bassLevel: number; accompaniment: 'bass' | 'chords' | 'bass-and-chords'; key: 'C' | 'D' | 'F' | 'G' | 'Bb'; leaveSpace: boolean; intention: string;
+  developmentOffset: number; challenge: 'none' | 'echo' | 'ending' | 'orchestrate' | 'development' | 'cross-3-2' | 'cross-5-4' | 'custom'; customChallenge: { hits: Array<{ step: number; instrument: Instrument }>; rests: number[]; allowed: Instrument[] }; answerVoice: Instrument; clickTraining: 'steady' | 'alternate' | 'fade'; clickDropoutBars: number[]; progression: 'style' | 'one-chord' | 'blues' | 'pop' | 'jazz'; bassLevel: number; accompaniment: 'bass' | 'chords' | 'bass-and-chords'; key: 'C' | 'D' | 'F' | 'G' | 'Bb'; leaveSpace: boolean; intention: string;
   groove: 'style' | 'straight' | 'half-time' | 'four-on-floor' | 'custom'; subdivision: 'eighth' | 'sixteenth' | 'triplet'; customGroove: { bars: 1 | 2 | 4; kick: number[]; snare: number[]; hihat: number[] }; adaptiveDrummer: boolean; playerOneName: string; playerTwoName: string;
-  bars: 2 | 4 | 8; openEnded: boolean; style: ImprovisationStyle; difficulty: 'beginner' | 'intermediate' | 'advanced'; density: 'sparse' | 'balanced' | 'busy'; response: 'copy' | 'vary' | 'contrast'; entry: Instrument | 'none'; audibleCues: boolean; fills: boolean; variationSeed: number; adaptiveTempo: boolean; pocketMs: number; swingRatio: number;
+  bars: 1 | 2 | 4 | 8; openEnded: boolean; style: ImprovisationStyle; difficulty: 'beginner' | 'intermediate' | 'advanced'; density: 'sparse' | 'balanced' | 'busy'; response: 'copy' | 'vary' | 'contrast'; entry: Instrument | 'none'; audibleCues: boolean; fills: boolean; variationSeed: number; adaptiveTempo: boolean; pocketMs: number; swingRatio: number;
   scoreReveal: 'full' | 'one-bar' | 'live';
   exchangePlan: Array<{ name?: string; prompt?: ImprovisationPrompt; groove?: ImprovisationSettings['groove']; bpm?: number; meter?: typeof IMPROVISATION_METERS[number]; bars?: 2 | 4 | 8 }>;
   sectionLoop: { section: number; repeats: number } | null;
@@ -27,13 +30,14 @@ export type ImprovisationSettings = {
   ensemblePlayers: Array<{ name: string; role: Instrument | 'open' | 'listen' }>;
   motifTask?: ImprovisationMotifTask;
 };
-export const DEFAULT_IMPROVISATION_SETTINGS: ImprovisationSettings = { mode: 'trading', meter: '4/4', bpm: 80, phrases: 4, prompt: 'free', cyclePrompts: false, bass: true, clickLevel: 0.5, bars: 4, openEnded: false, style: 'rock', difficulty: 'beginner', density: 'balanced', response: 'vary', entry: 'kick', audibleCues: false, fills: true, variationSeed: 0, adaptiveTempo: false, pocketMs: 0, swingRatio: 67, scoreReveal: 'full', exchangePlan: [], sectionLoop: null, kitMix: DEFAULT_DRUM_MIX, ensemblePlayers: [{ name: 'Player 1', role: 'open' }, { name: 'Player 2', role: 'open' }, { name: 'Player 3', role: 'open' }], developmentOffset: 0, challenge: 'none', customChallenge: { hits: [], rests: [], allowed: ['kick', 'snare'] }, answerVoice: 'tom', clickTraining: 'steady', progression: 'style', bassLevel: 0.7, accompaniment: 'bass', key: 'C', leaveSpace: false, intention: '', groove: 'style', subdivision: 'eighth', customGroove: { bars: 1, kick: [0, 8], snare: [4, 12], hihat: [0, 4, 8, 12] }, adaptiveDrummer: false, playerOneName: 'Player 1', playerTwoName: 'Player 2' };
+export const DEFAULT_IMPROVISATION_SETTINGS: ImprovisationSettings = { mode: 'trading', meter: '4/4', bpm: 80, phrases: 4, prompt: 'free', cyclePrompts: false, bass: true, clickLevel: 0.5, bars: 4, openEnded: false, style: 'rock', difficulty: 'beginner', density: 'balanced', response: 'vary', entry: 'kick', audibleCues: false, fills: true, variationSeed: 0, adaptiveTempo: false, pocketMs: 0, swingRatio: 67, scoreReveal: 'full', exchangePlan: [], sectionLoop: null, kitMix: DEFAULT_DRUM_MIX, ensemblePlayers: [{ name: 'Player 1', role: 'open' }, { name: 'Player 2', role: 'open' }, { name: 'Player 3', role: 'open' }], developmentOffset: 0, challenge: 'none', customChallenge: { hits: [], rests: [], allowed: ['kick', 'snare'] }, answerVoice: 'tom', clickTraining: 'steady', clickDropoutBars: [], progression: 'style', bassLevel: 0.7, accompaniment: 'bass', key: 'C', leaveSpace: false, intention: '', groove: 'style', subdivision: 'eighth', customGroove: { bars: 1, kick: [0, 8], snare: [4, 12], hihat: [0, 4, 8, 12] }, adaptiveDrummer: false, playerOneName: 'Player 1', playerTwoName: 'Player 2' };
 export type ImprovisationPhase = 'idle' | 'loading' | 'count-in' | 'partner' | 'player' | 'paused' | 'complete' | 'stopped';
 export type ImprovisationHit = { instrument: TrainerVoice; atMs: number; velocity?: number; articulation?: MidiArticulation };
 export type ImprovisationPosition = { phase: ImprovisationPhase; elapsedMs: number; phrase: number; bar: number; beat: number; prompt: ImprovisationPrompt; warning: boolean; activePlayer: number | null };
-export type ImprovisationPhraseSummary = { phrase: number; prompt: ImprovisationPrompt; hitCount: number; timingDistanceMs: number | null; entryOffsetMs: number | null; backbeats: { matched: number; total: number } | null; voiceCompliance: number | null; restViolations: number | null; activePlayer?: number; challenge?: { matched: number; total: number }; reflection?: string };
+export type ImprovisationPhraseSummary = { phrase: number; prompt: ImprovisationPrompt; hitCount: number; timingDistanceMs: number | null; entryOffsetMs: number | null; backbeats: { matched: number; total: number } | null; voiceCompliance: number | null; restViolations: number | null; dynamics?: { barMeans: Array<number | null>; ascendingTransitions: number; totalTransitions: number; velocityRange: { low: number; high: number } | null }; dropoutTiming?: { hitCount: number; timingDistanceMs: number | null }; activePlayer?: number; challenge?: { matched: number; total: number }; reflection?: string };
 export type ImprovisationSummary = { version: 1; engineVersion?: 2; id: string; playedAt: string; settings: ImprovisationSettings; input: ImprovisationInput; inputContext?: string; phrases: ImprovisationPhraseSummary[]; assignment?: { id: string; stepId: string }; notes?: string; selfRating?: 'comfortable' | 'developing' | 'challenging' };
-export type ImprovisationTake = { id: string; name: string; createdAt: string; settings: ImprovisationSettings; phrases: number; hits: ImprovisationHit[]; drummerSettings?: ImprovisationSettings[] };
+export type ImprovisationBookmark = { id: string; phrase: number; bar: number; label: string };
+export type ImprovisationTake = { id: string; name: string; createdAt: string; settings: ImprovisationSettings; phrases: number; hits: ImprovisationHit[]; drummerSettings?: ImprovisationSettings[]; bookmarks?: ImprovisationBookmark[]; focus?: { phrase: number; bar: number } };
 export type ImprovisationAssignment = { id: string; name: string; steps: Array<{ id: string; name: string; settings: ImprovisationSettings }> };
 export type ImprovisationWorkspace = { assignments?: ImprovisationAssignment[]; presets: Array<{ id: string; name: string; settings: ImprovisationSettings }>; completedSteps: string[] };
 const VOICES = ['kick', 'snare', 'hihat', 'tom', 'crash'] as const;
@@ -42,7 +46,7 @@ const MIDI_ARTICULATIONS: readonly MidiArticulation[] = ['closed-hat', 'open-hat
 export function normalizeImprovisationSettings(value: Partial<ImprovisationSettings>): ImprovisationSettings {
   const safeGrid = (values: unknown, fallback: number[]) => Array.isArray(values) ? [...new Set(values.filter((step): step is number => Number.isInteger(step) && step >= 0 && step <= 223))].sort((a, b) => a - b).slice(0, 224) : fallback;
   const meter = IMPROVISATION_METERS.includes(value.meter as typeof IMPROVISATION_METERS[number]) ? value.meter! : '4/4';
-  const bars = value.bars === 2 || value.bars === 8 ? value.bars : 4;
+  const bars = value.bars === 1 ? 1 : value.bars === 2 || value.bars === 8 ? value.bars : 4;
   const phrases = Number.isInteger(value.phrases) && value.phrases! >= 1 && value.phrases! <= 8 ? value.phrases! as ImprovisationSettings['phrases'] : 4;
   const [meterNumerator, meterDenominator] = meter.split('/').map(Number);
   const scoreSteps = bars * meterNumerator * (meterDenominator === 4 ? 4 : 2);
@@ -53,12 +57,12 @@ export function normalizeImprovisationSettings(value: Partial<ImprovisationSetti
   const customAllowedValues = Array.isArray(customChallenge.allowed) ? new Set(customChallenge.allowed.filter((voice): voice is Instrument => VOICES.includes(voice))) : new Set<Instrument>(DEFAULT_IMPROVISATION_SETTINGS.customChallenge.allowed);
   const customAllowed = VOICES.filter(voice => customAllowedValues.has(voice));
   const motifValue = value.motifTask;
-  const motifTask: ImprovisationMotifTask | undefined = motifValue && typeof motifValue === 'object' && IMPROVISATION_METERS.includes(motifValue.meter as ImprovisationMotifTask['meter']) && [2, 4, 8].includes(motifValue.bars) && Array.isArray(motifValue.hits)
+  const motifTask: ImprovisationMotifTask | undefined = motifValue && typeof motifValue === 'object' && IMPROVISATION_METERS.includes(motifValue.meter as ImprovisationMotifTask['meter']) && [1, 2, 4, 8].includes(motifValue.bars) && Array.isArray(motifValue.hits)
     ? (() => {
       const [motifNumerator, motifDenominator] = motifValue.meter.split('/').map(Number);
       const motifMaxStep = motifValue.bars * motifNumerator * (motifDenominator === 4 ? 4 : 2);
       const hits = motifValue.hits.flatMap(hit => hit && Number.isFinite(hit.step) && hit.step >= 0 && hit.step < motifMaxStep && TRAINER_VOICES.includes(hit.instrument) ? [{ step: Math.round(hit.step * 1000) / 1000, instrument: hit.instrument }] : []).slice(0, 64);
-      return hits.length ? { name: typeof motifValue.name === 'string' ? motifValue.name.trim().slice(0, 64) || 'Saved motif' : 'Saved motif', meter: motifValue.meter as ImprovisationMotifTask['meter'], bars: motifValue.bars as 2 | 4 | 8, hits } : undefined;
+      return hits.length ? { name: typeof motifValue.name === 'string' ? motifValue.name.trim().slice(0, 64) || 'Saved motif' : 'Saved motif', meter: motifValue.meter as ImprovisationMotifTask['meter'], bars: motifValue.bars as ImprovisationMotifTask['bars'], hits } : undefined;
     })()
     : undefined;
   const exchangePlan = Array.isArray(value.exchangePlan) ? value.exchangePlan.slice(0, phrases).map(entry => {
@@ -85,6 +89,7 @@ export function normalizeImprovisationSettings(value: Partial<ImprovisationSetti
     customChallenge: { hits: [...customHitMap.values()].sort((a, b) => a.step - b.step || VOICES.indexOf(a.instrument) - VOICES.indexOf(b.instrument)), rests: Array.isArray(customChallenge.rests) ? [...new Set(customChallenge.rests.filter((beat): beat is number => Number.isInteger(beat) && beat >= 0 && beat < bars * meterNumerator))].sort((a, b) => a - b).slice(0, 64) : [], allowed: customAllowed.length ? customAllowed : [...VOICES] },
     answerVoice: VOICES.includes(value.answerVoice as Instrument) ? value.answerVoice! : 'tom',
     clickTraining: value.clickTraining === 'alternate' || value.clickTraining === 'fade' ? value.clickTraining : 'steady',
+    clickDropoutBars: Array.isArray(value.clickDropoutBars) ? [...new Set(value.clickDropoutBars.filter((bar): bar is number => Number.isInteger(bar) && bar >= 0 && bar < bars))].sort((a, b) => a - b).slice(0, 8) : [],
     progression: ['one-chord', 'blues', 'pop', 'jazz'].includes(value.progression ?? '') ? value.progression! : 'style',
     bassLevel: Number.isFinite(value.bassLevel) ? Math.max(0, Math.min(1, value.bassLevel!)) : 0.7,
     accompaniment: value.accompaniment === 'chords' || value.accompaniment === 'bass-and-chords' ? value.accompaniment : 'bass',
@@ -385,7 +390,8 @@ export function improvisationAudioEvents(settings: ImprovisationSettings, firstP
       for (let bar = 0; bar < phraseSettings.bars; bar++) for (let pulseInBar = 0; pulseInBar < numerator; pulseInBar++) {
         const atMs = turnStart + (bar * numerator + pulseInBar) * pulseMs;
         const sectionBar = absoluteBar + turn * phraseSettings.bars + bar;
-        if (phraseSettings.clickTraining === 'steady' || (phraseSettings.clickTraining === 'alternate' ? sectionBar % 2 === 0 : sectionBar % 4 < 2)) events.push({ atMs, kind: 'click', accent: pulseInBar === 0, level: phraseSettings.clickTraining === 'fade' && sectionBar % 4 === 1 ? 0.35 : 1 });
+        const dropout = playerTurn && phraseSettings.clickDropoutBars.includes(bar);
+        if (!dropout && (phraseSettings.clickTraining === 'steady' || (phraseSettings.clickTraining === 'alternate' ? sectionBar % 2 === 0 : sectionBar % 4 < 2))) events.push({ atMs, kind: 'click', accent: pulseInBar === 0, level: phraseSettings.clickTraining === 'fade' && sectionBar % 4 === 1 ? 0.35 : 1 });
         if (phraseSettings.bass && !(phraseSettings.leaveSpace && playerTurn && pulseInBar !== 0)) {
           const chord = barChord(sectionBar);
           const interval = denominator === 8 ? 3 : numerator >= 4 ? 2 : Math.max(1, Math.floor(numerator / 2));
@@ -495,6 +501,27 @@ export function summarizeImprovisation(settings: ImprovisationSettings, hits: Im
       const allowed = new Set(phraseSettings.customChallenge.allowed);
       result.voiceCompliance = local.length ? Math.round(100 * local.filter(hit => allowed.has(hit.instrument as Instrument)).length / local.length) : null;
     }
+    if (prompt === 'dynamics') {
+      const velocityHits = local.filter(hit => Number.isFinite(hit.velocity));
+      const barDurationMs = phraseDuration(phraseSettings) / phraseSettings.bars;
+      const barMeans = Array.from({ length: phraseSettings.bars }, (_, bar) => {
+        const values = velocityHits.filter(hit => Math.floor(hit.atMs / barDurationMs) === bar).map(hit => hit.velocity!);
+        return values.length ? Math.round(values.reduce((sum, velocity) => sum + velocity, 0) / values.length) : null;
+      });
+      const comparable = barMeans.filter((mean): mean is number => mean !== null);
+      const totalTransitions = barMeans.slice(1).reduce<number>((count, mean, index) => count + (mean !== null && barMeans[index] !== null ? 1 : 0), 0);
+      result.dynamics = {
+        barMeans,
+        ascendingTransitions: barMeans.slice(1).reduce<number>((count, mean, index) => count + (mean !== null && barMeans[index] !== null && mean > barMeans[index]! ? 1 : 0), 0),
+        totalTransitions,
+        velocityRange: comparable.length ? { low: Math.min(...comparable), high: Math.max(...comparable) } : null,
+      };
+    }
+    if (phraseSettings.clickDropoutBars.length) {
+      const barMs = phraseDuration(phraseSettings) / phraseSettings.bars;
+      const hiddenClickHits = local.filter(hit => phraseSettings.clickDropoutBars.includes(Math.floor(hit.atMs / barMs)));
+      result.dropoutTiming = { hitCount: hiddenClickHits.length, timingDistanceMs: hiddenClickHits.length ? Math.round(hiddenClickHits.reduce((sum, hit) => sum + timingDistance(phraseSettings, hit.atMs), 0) / hiddenClickHits.length) : null };
+    }
     return result;
   });
 }
@@ -586,7 +613,11 @@ export function parseImprovisationHistory(raw: string | null): ImprovisationSumm
         const p = item.phrases[index];
         const phraseSettings = improvisationPhraseSettings(settings, index), expectedBackbeats = phraseSettings.bars * backbeatPulseIndices(phraseSettings).length;
         if (!p || p.phrase !== index || p.prompt !== promptForPhrase(settings, index) || !Number.isInteger(p.hitCount) || !finite(p.hitCount, 100000) || (p.timingDistanceMs !== null && !finite(p.timingDistanceMs, 250)) || (p.entryOffsetMs !== null && !finite(p.entryOffsetMs, 125)) || (p.voiceCompliance !== null && !finite(p.voiceCompliance, 100)) || (p.restViolations !== null && (!Number.isInteger(p.restViolations) || !finite(p.restViolations, p.hitCount))) || (p.backbeats !== null && (!p.backbeats || p.backbeats.total !== expectedBackbeats || !Number.isInteger(p.backbeats.matched) || !finite(p.backbeats.matched, p.backbeats.total))) || (p.activePlayer !== undefined && (!Number.isInteger(p.activePlayer) || p.activePlayer < 1 || p.activePlayer > (settings.mode === 'ensemble' ? settings.ensemblePlayers.length : 2)))) break;
-        phrases.push({ phrase: index, prompt: p.prompt, hitCount: p.hitCount, timingDistanceMs: p.timingDistanceMs, entryOffsetMs: p.entryOffsetMs, backbeats: p.backbeats === null ? null : { matched: p.backbeats.matched, total: p.backbeats.total }, voiceCompliance: p.voiceCompliance, restViolations: p.restViolations, ...(Number.isInteger(p.activePlayer) && p.activePlayer >= 1 && p.activePlayer <= 4 ? { activePlayer: p.activePlayer } : {}), ...(p.challenge && Number.isInteger(p.challenge.total) && finite(p.challenge.total, 128) && Number.isInteger(p.challenge.matched) && finite(p.challenge.matched, p.challenge.total) ? { challenge: { matched: p.challenge.matched, total: p.challenge.total } } : {}), ...(typeof p.reflection === 'string' ? { reflection: p.reflection.slice(0, 500) } : {}) });
+        const dynamics = p.dynamics && Array.isArray(p.dynamics.barMeans) && p.dynamics.barMeans.length === phraseSettings.bars && p.dynamics.barMeans.every((mean: unknown) => mean === null || finite(mean, 127)) && Number.isInteger(p.dynamics.ascendingTransitions) && Number.isInteger(p.dynamics.totalTransitions) && finite(p.dynamics.totalTransitions, Math.max(0, phraseSettings.bars - 1)) && finite(p.dynamics.ascendingTransitions, p.dynamics.totalTransitions) && (p.dynamics.velocityRange === null || (p.dynamics.velocityRange && finite(p.dynamics.velocityRange.low, 127) && finite(p.dynamics.velocityRange.high, 127) && p.dynamics.velocityRange.low <= p.dynamics.velocityRange.high))
+          ? { barMeans: p.dynamics.barMeans as Array<number | null>, ascendingTransitions: p.dynamics.ascendingTransitions as number, totalTransitions: p.dynamics.totalTransitions as number, velocityRange: p.dynamics.velocityRange as { low: number; high: number } | null }
+          : undefined;
+        const dropoutTiming = p.dropoutTiming && Number.isInteger(p.dropoutTiming.hitCount) && finite(p.dropoutTiming.hitCount, p.hitCount) && (p.dropoutTiming.timingDistanceMs === null || finite(p.dropoutTiming.timingDistanceMs, 250)) ? { hitCount: p.dropoutTiming.hitCount, timingDistanceMs: p.dropoutTiming.timingDistanceMs } : undefined;
+        phrases.push({ phrase: index, prompt: p.prompt, hitCount: p.hitCount, timingDistanceMs: p.timingDistanceMs, entryOffsetMs: p.entryOffsetMs, backbeats: p.backbeats === null ? null : { matched: p.backbeats.matched, total: p.backbeats.total }, voiceCompliance: p.voiceCompliance, restViolations: p.restViolations, ...(dynamics ? { dynamics } : {}), ...(dropoutTiming ? { dropoutTiming } : {}), ...(Number.isInteger(p.activePlayer) && p.activePlayer >= 1 && p.activePlayer <= 4 ? { activePlayer: p.activePlayer } : {}), ...(p.challenge && Number.isInteger(p.challenge.total) && finite(p.challenge.total, 128) && Number.isInteger(p.challenge.matched) && finite(p.challenge.matched, p.challenge.total) ? { challenge: { matched: p.challenge.matched, total: p.challenge.total } } : {}), ...(typeof p.reflection === 'string' ? { reflection: p.reflection.slice(0, 500) } : {}) });
       }
       if (phrases.length === item.phrases.length) summaries.push({ version: 1, ...(item.engineVersion === 2 ? { engineVersion: 2 as const } : {}), id: item.id, playedAt: item.playedAt, settings, input: item.input, phrases,
         ...(typeof item.inputContext === 'string' && item.inputContext.length <= 500 ? { inputContext: item.inputContext } : {}),
@@ -613,7 +644,13 @@ export function parseImprovisationTakes(raw: string | null): ImprovisationTake[]
         hits.push({ instrument: hit.instrument, atMs: hit.atMs, ...(hit.velocity === undefined ? {} : { velocity: hit.velocity }), ...(hit.articulation ? { articulation: hit.articulation } : {}) });
       }
       if (hits.length !== take.hits.length || totalHits + hits.length > 50000) continue;
-      totalHits += hits.length; takes.push({ id: take.id, name: take.name, createdAt: take.createdAt, settings, phrases: take.phrases, hits: hits.sort((a, b) => a.atMs - b.atMs), ...(drummerSettings ? { drummerSettings: drummerSettings as ImprovisationSettings[] } : {}) });
+      const bookmarks = Array.isArray(take.bookmarks) ? take.bookmarks.flatMap((bookmark: unknown) => {
+        const item = bookmark as { id?: unknown; phrase?: unknown; bar?: unknown; label?: unknown } | null;
+        if (!item || typeof item.id !== 'string' || !item.id || item.id.length > 100 || !Number.isInteger(item.phrase) || (item.phrase as number) < 0 || (item.phrase as number) >= take.phrases || !Number.isInteger(item.bar) || (item.bar as number) < 1 || (item.bar as number) > improvisationPhraseSettings(settings, item.phrase as number).bars || typeof item.label !== 'string' || !item.label.trim()) return [];
+        return [{ id: item.id, phrase: item.phrase as number, bar: item.bar as number, label: item.label.trim().slice(0, 80) }];
+      }).slice(0, 100) : undefined;
+      const focus = take.focus && Number.isInteger(take.focus.phrase) && take.focus.phrase >= 0 && take.focus.phrase < take.phrases && Number.isInteger(take.focus.bar) && take.focus.bar >= 1 && take.focus.bar <= improvisationPhraseSettings(settings, take.focus.phrase).bars ? { phrase: take.focus.phrase, bar: take.focus.bar } : undefined;
+      totalHits += hits.length; takes.push({ id: take.id, name: take.name, createdAt: take.createdAt, settings, phrases: take.phrases, hits: hits.sort((a, b) => a.atMs - b.atMs), ...(drummerSettings ? { drummerSettings: drummerSettings as ImprovisationSettings[] } : {}), ...(bookmarks?.length ? { bookmarks } : {}), ...(focus ? { focus } : {}) });
     }
     return takes;
   } catch { return []; }
@@ -647,7 +684,7 @@ export function learningStepSettings(step: number): ImprovisationSettings {
 }
 export function comparableImprovisationSessions(history: ImprovisationSummary[], reference: ImprovisationSummary) {
   if (reference.engineVersion !== 2 || reference.input === 'unscored' || !reference.inputContext) return [];
-  const keys = ['mode', 'meter', 'bars', 'sectionLoop', 'exchangePlan', 'kitMix', 'ensemblePlayers', 'style', 'entry', 'prompt', 'cyclePrompts', 'difficulty', 'density', 'fills', 'variationSeed', 'response', 'developmentOffset', 'challenge', 'customChallenge', 'answerVoice', 'clickTraining', 'progression', 'bassLevel', 'accompaniment', 'key', 'leaveSpace', 'bass', 'clickLevel', 'groove', 'subdivision', 'customGroove', 'adaptiveDrummer', 'adaptiveTempo', 'pocketMs', 'swingRatio', 'playerOneName', 'playerTwoName'] as const;
+  const keys = ['mode', 'meter', 'bars', 'sectionLoop', 'exchangePlan', 'kitMix', 'ensemblePlayers', 'style', 'entry', 'prompt', 'cyclePrompts', 'difficulty', 'density', 'fills', 'variationSeed', 'response', 'developmentOffset', 'challenge', 'customChallenge', 'answerVoice', 'clickTraining', 'clickDropoutBars', 'progression', 'bassLevel', 'accompaniment', 'key', 'leaveSpace', 'bass', 'clickLevel', 'groove', 'subdivision', 'customGroove', 'adaptiveDrummer', 'adaptiveTempo', 'pocketMs', 'swingRatio', 'playerOneName', 'playerTwoName'] as const;
   return history.filter(item => item.engineVersion === 2 && item.input === reference.input && item.inputContext === reference.inputContext && Math.abs(item.settings.bpm - reference.settings.bpm) <= 5 && keys.every(key => JSON.stringify(item.settings[key]) === JSON.stringify(reference.settings[key]))).map(item => {
     const distances = item.phrases.flatMap(p => p.timingDistanceMs === null ? [] : [p.timingDistanceMs]);
     return { id: item.id, playedAt: item.playedAt, bpm: item.settings.bpm, timingDistanceMs: distances.length ? Math.round(distances.reduce((a, b) => a + b, 0) / distances.length) : null, backbeats: item.phrases.reduce((sum, p) => sum + (p.backbeats?.matched ?? 0), 0), backbeatTargets: item.phrases.reduce((sum, p) => sum + (p.backbeats?.total ?? 0), 0), restViolations: item.phrases.reduce((sum, p) => sum + (p.restViolations ?? 0), 0) };

@@ -19,7 +19,7 @@ function readMotifs(raw: string | null): Motif[] {
     return data.motifs.slice(-12).flatMap((value: unknown) => {
       if (!value || typeof value !== "object") return [];
       const item = value as Partial<Motif>;
-      if (typeof item.id !== "string" || typeof item.name !== "string" || !item.name.trim() || !IMPROVISATION_METERS.includes(item.meter as ImprovisationMotifTask["meter"]) || ![2, 4, 8].includes(item.bars ?? 0) || !Array.isArray(item.hits) || item.hits.length < 1 || item.hits.length > 64) return [];
+      if (typeof item.id !== "string" || typeof item.name !== "string" || !item.name.trim() || !IMPROVISATION_METERS.includes(item.meter as ImprovisationMotifTask["meter"]) || ![1, 2, 4, 8].includes(item.bars ?? 0) || !Array.isArray(item.hits) || item.hits.length < 1 || item.hits.length > 64) return [];
       const hits = item.hits.filter(hit => hit && Number.isFinite(hit.step) && hit.step >= 0 && voices.includes(hit.instrument));
       return hits.length === item.hits.length ? [{ id: item.id, name: item.name.slice(0, 64), meter: item.meter as ImprovisationMotifTask["meter"], bars: item.bars as ImprovisationMotifTask["bars"], hits }] : [];
     });

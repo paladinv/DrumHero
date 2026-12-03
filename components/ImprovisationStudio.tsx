@@ -8,7 +8,7 @@ import { ImprovisationCloudAssignments, type CloudFeedback } from './Improvisati
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createDrumAudio, type DrumAudio } from '@/lib/audio';
 import { createPracticeBass, type PracticeBass } from '@/lib/practice-accompaniment';
-import { DEFAULT_IMPROVISATION_SETTINGS, IMPROVISATION_KEY, IMPROVISATION_METERS, IMPROVISATION_PROMPTS, IMPROVISATION_STYLES, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_PATH, PROMPT_LABELS, ImprovisationTransport, improvisationAudioEvents, normalizeImprovisationSettings, parseImprovisationHistory, parseImprovisationTakes, parseImprovisationWorkspace, summarizeImprovisation, adaptiveTempoBpm, improvisationPosition, isSwing, phraseDuration, improvisationPhraseSettings, playerPhraseStart, completedPlayerPhrases, phraseSourceIndex, promptForPhrase, repeatPhraseSettings, learningStepSettings, demonstrationPhrase, barCountIn, meterParts, stepDuration, type ImprovisationHit, type ImprovisationInput, type ImprovisationPosition, type ImprovisationSettings, type ImprovisationSummary, type ImprovisationPrompt, type ImprovisationTake, type ImprovisationWorkspace } from '@/lib/improvisation';
+import { DEFAULT_IMPROVISATION_SETTINGS, IMPROVISATION_KEY, IMPROVISATION_METERS, IMPROVISATION_PROMPTS, IMPROVISATION_STYLES, IMPROVISATION_WORKSPACE_KEY, IMPROVISATION_TAKES_KEY, IMPROVISATION_MIDI_SEATS_KEY, IMPROVISATION_TOUCH_DYNAMICS_KEY, IMPROVISATION_PATH, PROMPT_LABELS, ImprovisationTransport, improvisationAudioEvents, normalizeImprovisationSettings, parseImprovisationHistory, parseImprovisationTakes, parseImprovisationWorkspace, summarizeImprovisation, adaptiveTempoBpm, improvisationPosition, isSwing, barDuration, phraseDuration, improvisationPhraseSettings, playerPhraseStart, completedPlayerPhrases, phraseSourceIndex, promptForPhrase, repeatPhraseSettings, learningStepSettings, demonstrationPhrase, barCountIn, meterParts, stepDuration, type ImprovisationHit, type ImprovisationInput, type ImprovisationPosition, type ImprovisationSettings, type ImprovisationSummary, type ImprovisationPrompt, type ImprovisationTake, type ImprovisationWorkspace, type ImprovisationBookmark } from '@/lib/improvisation';
 import { learnerStorageKey } from '@/lib/learner-profiles';
 import { getTrainerDeviceProfile, midiNoteFromMessage, midiVelocityFromMessage, normalizeMidiPadVelocity, parseTrainerState, trainerStorageKey } from '@/lib/trainer';
 import { trainerVoiceToKitInstrument, type Instrument, type MidiArticulation, type TrainerVoice } from '@/lib/types';
@@ -32,6 +32,7 @@ import { ImprovisationRemoteDuet, type RemoteDuetHandle, type RemotePlayer } fro
 import { ImprovisationKitEditor } from './ImprovisationKitEditor';
 import { ImprovisationVocabulary } from './ImprovisationVocabulary';
 import { ImprovisationMotifNotebook, type SavedImprovisationMotif } from './ImprovisationMotifNotebook';
+import { ImprovisationReviewQueue } from './ImprovisationReviewQueue';
 import { createImprovisationSongProject, IMPROVISATION_SONG_TRANSFER_KEY } from '@/lib/improvisation-song-builder';
 
 
@@ -43,8 +44,6 @@ function pressureVelocity(pressure: number, range: TouchPressureRange) {
   const normalized = Math.max(0, Math.min(1, (pressure - range.soft) / (range.hard - range.soft)));
   return Math.round(30 + normalized * 94);
 }
-const IMPROVISATION_MIDI_SEATS_KEY = 'drum-hero:improvisation-midi-seats:v1';
-const IMPROVISATION_TOUCH_DYNAMICS_KEY = 'drum-hero:improvisation-touch-dynamics:v1';
 type TouchPressureRange = { soft: number; hard: number };
 type TouchPressureCalibration = { phase: 'soft' | 'hard'; soft?: number };
 type CalibrationRun = { targets: number[]; used: Set<number>; offsets: number[]; source: ImprovisationInput; deviceId?: string };
@@ -94,6 +93,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const spoken = useRef('');
   const transport = useRef<ImprovisationTransport | null>(null);
   const hits = useRef<ImprovisationHit[]>([]);
+  const pendingRetake = useRef<{ take: ImprovisationTake; phrase: number; bar: number } | null>(null);
   const unscoredUsed = useRef(false);
   const calibrationRun = useRef<CalibrationRun | null>(null), calibrationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const midiDynamicsRun = useRef<MidiDynamicsRun | null>(null);
@@ -446,6 +446,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   useEffect(() => { midiDisconnectedRef.current = midiDisconnected; }, [midiDisconnected]);
 
   const stop = (broadcast = true) => {
+    pendingRetake.current = null;
     if (calibrationRun.current || calibration?.active) cancelCalibration();
     if (midiDynamicsRun.current) cancelMidiDynamicsCalibration(t('Pad calibration stopped. No partial calibration was saved.'));
     if (remoteStartTimer.current) clearTimeout(remoteStartTimer.current); remoteStartTimer.current = null;
@@ -457,7 +458,8 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     setMessage(t('Stopped. Incomplete sessions are not saved.'));
   };
   const start = async (override?: ImprovisationSettings, localStartAtEpoch?: number) => {
-    const reject = (notice: string) => { setMessage(notice); if (localStartAtEpoch !== undefined) remoteDuet.current?.sendControl('stop'); };
+    const wasRetake = pendingRetake.current !== null;
+    const reject = (notice: string) => { if (wasRetake) pendingRetake.current = null; setMessage(notice); if (localStartAtEpoch !== undefined) remoteDuet.current?.sendControl('stop'); };
     if (touchPressureCalibration) { reject(t('Finish or cancel touch-pressure calibration before starting.')); return; }
     if (calibrationRun.current || calibration?.active) { reject(t('Finish or stop input calibration before starting.')); return; }
     const requested = normalizeImprovisationSettings(override ?? settings);
@@ -512,6 +514,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       else launch();
     } catch {
       if (token !== generation.current) return;
+      if (wasRetake) pendingRetake.current = null;
       closeAudio(); remotePrepared.current = false; if (localStartAtEpoch !== undefined) remoteDuet.current?.sendControl('stop'); setPosition({ ...idlePosition, phase: 'stopped' }); setMessage(t('Drum sounds could not load. Check your audio connection and try again.'));
     }
   };
@@ -529,13 +532,31 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     const phraseSummaries = summarizeImprovisation(clock.settings, hits.current, sessionInput, count);
     const summary: ImprovisationSummary = { version: 1, engineVersion: 2, id: crypto.randomUUID(), playedAt: new Date().toISOString(), settings: clock.settings, input: sessionInput, inputContext: [...inputContexts.current].sort().join('|'), phrases: phraseSummaries, ...(roundAssignment.current ? { assignment: roundAssignment.current } : {}) };
     const end = playerPhraseStart(clock.settings, count - 1) + phraseDuration(improvisationPhraseSettings(clock.settings, count - 1));
-    if (sessionInput !== 'unscored') setReviewTake({ id: summary.id, name: t('Improvisation take'), createdAt: summary.playedAt, settings: clock.settings, phrases: count, hits: hits.current.filter(hit => hit.atMs < end), ...(clock.settings.mode === 'trading' ? { drummerSettings: drummerSettingsRef.current.slice(0, count) } : {}) });
+    const completedHits = hits.current.filter(hit => hit.atMs < end);
+    const retakeTarget = pendingRetake.current; pendingRetake.current = null;
+    if (sessionInput !== 'unscored') {
+      if (retakeTarget) {
+        const sourceSettings = improvisationPhraseSettings(retakeTarget.take.settings, retakeTarget.phrase);
+        const barMs = barDuration(sourceSettings), replaceStart = playerPhraseStart(retakeTarget.take.settings, retakeTarget.phrase) + (retakeTarget.bar - 1) * barMs, replaceEnd = replaceStart + barMs;
+        const replacement = completedHits.filter(hit => hit.atMs < barDuration(clock.settings)).map(hit => ({ ...hit, atMs: replaceStart + hit.atMs }));
+        const bookmarks: ImprovisationBookmark[] = [...(retakeTarget.take.bookmarks ?? []).filter(mark => mark.phrase !== retakeTarget.phrase || mark.bar !== retakeTarget.bar), { id: crypto.randomUUID(), phrase: retakeTarget.phrase, bar: retakeTarget.bar, label: t('Retake of bar') }].slice(-100);
+        const combinedTake: ImprovisationTake = {
+          id: crypto.randomUUID(), name: `${retakeTarget.take.name} · ${t('retake')}`.slice(0, 80), createdAt: summary.playedAt, settings: retakeTarget.take.settings, phrases: retakeTarget.take.phrases,
+          hits: [...retakeTarget.take.hits.filter(hit => hit.atMs < replaceStart || hit.atMs >= replaceEnd), ...replacement].sort((a, b) => a.atMs - b.atMs),
+          ...(retakeTarget.take.drummerSettings ? { drummerSettings: retakeTarget.take.drummerSettings } : {}), bookmarks, focus: { phrase: retakeTarget.phrase, bar: retakeTarget.bar },
+        };
+        setReviewTake(combinedTake); setSettings(retakeTarget.take.settings);
+      } else {
+        setReviewTake({ id: summary.id, name: t('Improvisation take'), createdAt: summary.playedAt, settings: clock.settings, phrases: count, hits: completedHits, ...(clock.settings.mode === 'trading' ? { drummerSettings: drummerSettingsRef.current.slice(0, count) } : {}) });
+      }
+    }
     hits.current = []; setLiveHits([]); closeAudio(); transport.current = null; setFocused(false);
     persist([...historyRef.current, summary].slice(-50)); setResult(summary); setFinishedStep(pathRound.current);
-    const nextTempo = sessionInput === 'unscored' ? null : adaptiveTempoBpm(clock.settings, phraseSummaries);
+    const nextTempo = sessionInput === 'unscored' || retakeTarget ? null : adaptiveTempoBpm(clock.settings, phraseSummaries);
     if (nextTempo !== null) { setSettings(current => ({ ...current, bpm: nextTempo })); setMessage(t('Timing evidence set the next session tempo to {bpm} BPM.', { bpm: nextTempo })); }
-    const finalPhraseSettings = improvisationPhraseSettings(clock.settings, count - 1);
-    setPosition({ ...clock.position(performance.now()), phase: 'complete', phrase: count - 1, prompt: promptForPhrase(clock.settings, count - 1), bar: finalPhraseSettings.bars, beat: barCountIn(finalPhraseSettings) });
+    const finalPhrase = retakeTarget?.phrase ?? count - 1;
+    const finalPhraseSettings = retakeTarget ? improvisationPhraseSettings(retakeTarget.take.settings, retakeTarget.phrase) : improvisationPhraseSettings(clock.settings, finalPhrase);
+    setPosition({ ...clock.position(performance.now()), phase: 'complete', phrase: finalPhrase, prompt: promptForPhrase(retakeTarget?.take.settings ?? clock.settings, finalPhrase), bar: retakeTarget?.bar ?? finalPhraseSettings.bars, beat: barCountIn(finalPhraseSettings) });
   }, [input, closeAudio, persist, t]);
   const finishCurrent = useEffectEvent(finish);
 
@@ -640,6 +661,16 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     } catch (error) { setMessage(t(error instanceof Error ? error.message : 'Could not export this response pack.')); }
   };
   const loadSetup = (next: ImprovisationSettings) => { cancelCalibration(); setAssignment(null); generation.current++; setChecking(false); setCheckLoading(false); closeAudio(); setSettings(normalizeImprovisationSettings(next)); setPosition(idlePosition); setPathStep(null); setFinishedStep(null); setMessage(t('Setup loaded. Start when you are ready.')); };
+  const beginBarRetake = (take: ImprovisationTake, phrase: number, bar: number) => {
+    const phraseSettings = improvisationPhraseSettings(take.settings, phrase);
+    pendingRetake.current = { take, phrase, bar };
+    setPathStep(null);
+    void start(normalizeImprovisationSettings({ ...phraseSettings, mode: 'guided', phrases: 1, bars: 1, openEnded: false, exchangePlan: [], sectionLoop: null, challenge: 'none', cyclePrompts: false, entry: bar === 1 ? phraseSettings.entry : 'none', clickTraining: 'steady', clickDropoutBars: [] }));
+  };
+  const changeTakeBookmarks = (target: ImprovisationTake, bookmarks: ImprovisationBookmark[]) => {
+    setReviewTake(current => current?.id === target.id ? { ...current, bookmarks } : current);
+    if (takes.some(take => take.id === target.id)) persistTakes(takes.map(take => take.id === target.id ? { ...take, bookmarks } : take));
+  };
   const selectStep = (step: number | null) => { setReviewTake(null); setPathStep(step); setFinishedStep(null); if (step !== null) setSettings(learningStepSettings(step)); };
   const demo = () => {
     const config = { ...settings, mode: 'guided' as const, openEnded: false, phrases: 1 as const };
@@ -714,6 +745,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   return <div className={`${styles.studio} ${focused ? styles.focused : ''}`}>
     <button className={`button-secondary ${styles.focusToggle}`} aria-pressed={focused} onClick={() => setFocused(!focused)}>{t(focused ? 'Exit performance view' : 'Performance view')}</button>
     {suggestion && <section className="card" aria-label={t('Suggested practice')}><h2>{t('Try this next')}</h2><p>{t(suggestion.reason)}</p><button className="button-secondary" disabled={active || checkLoading || checking} onClick={() => loadSetup(suggestion.settings)}>{t('Apply practice suggestion')}</button></section>}
+    <ImprovisationReviewQueue profileId={profileId} history={history} disabled={active || checking || checkLoading || Boolean(calibration?.active)} onPractice={next => { setPathStep(null); void start(next); }} onLoadSetup={next => { setPathStep(null); loadSetup(next); }} />
 
     <ImprovisationLearning step={pathStep} completed={workspace.completedSteps} disabled={active} canAdvance={finishedStep !== null && finishedStep === pathStep} onSelect={selectStep} onDemo={demo} onNext={nextStep} />
     <ImprovisationVocabulary settings={settings} disabled={active || checkLoading || checking} onApply={loadSetup} />
@@ -746,7 +778,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
           <label className={styles.check}><input type="checkbox" disabled={settings.phrases >= 8 && settings.sectionLoop === null} checked={settings.sectionLoop !== null} onChange={event => change({ sectionLoop: event.target.checked ? { section: 0, repeats: 1 } : null })} />{t('Loop a section')}</label>
           {settings.sectionLoop && <><label>{t('Section to repeat')}<select value={settings.sectionLoop.section} onChange={event => change({ sectionLoop: { ...settings.sectionLoop!, section: Number(event.target.value) } })}>{Array.from({ length: settings.phrases }, (_, index) => <option key={index} value={index}>{t('Section {number}', { number: index + 1 })}</option>)}</select></label><label>{t('Extra repeats')}<select value={settings.sectionLoop.repeats} onChange={event => change({ sectionLoop: { ...settings.sectionLoop!, repeats: Number(event.target.value) } })}>{Array.from({ length: Math.max(1, 8 - settings.phrases) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label></>}
         </div>}
-        <label>{t('Bars per turn')}<select value={settings.bars} onChange={event => change({ bars: Number(event.target.value) as 2 | 4 | 8 })}>{[2, 4, 8].map(bars => <option value={bars} key={bars}>{bars}</option>)}</select></label>
+        <label>{t('Bars per turn')}<select value={settings.bars} onChange={event => change({ bars: Number(event.target.value) as ImprovisationSettings['bars'] })}>{[1, 2, 4, 8].map(bars => <option value={bars} key={bars}>{bars}</option>)}</select></label>
         <label className={styles.check}><input type="checkbox" checked={settings.openEnded} onChange={event => change({ openEnded: event.target.checked, ...(event.target.checked ? { exchangePlan: [], sectionLoop: null } : {}) })} />{t('Open-ended session')}</label>
         <label>{t('Drummer style')}<select value={settings.style} onChange={event => change({ style: event.target.value as ImprovisationSettings['style'] })}>{IMPROVISATION_STYLES.map(style => <option value={style} key={style}>{t(style === 'rock' ? 'Rock' : style === 'funk' ? 'Funk' : style === 'shuffle' ? 'Shuffle' : style === 'blues' ? 'Blues' : 'Jazz')}</option>)}</select></label>
         {settings.mode === 'duet' && <><label>{t('Player 1 name')}<input maxLength={32} value={settings.playerOneName} onChange={event => change({ playerOneName: event.target.value })} /></label><label>{t('Player 2 name')}<input maxLength={32} value={settings.playerTwoName} onChange={event => change({ playerTwoName: event.target.value })} /></label></>}
@@ -779,6 +811,8 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
           {settings.challenge === 'custom' && <ImprovisationChallengeBuilder settings={settings} onChange={next => setSettings(normalizeImprovisationSettings(next))} />}
           <label>{t('Answer drum')}<select value={settings.answerVoice} onChange={e => change({ answerVoice: e.target.value as Instrument })}>{pads.map(pad => <option key={pad.instrument} value={pad.instrument}>{t(pad.label)}</option>)}</select></label>
           <label>{t('Metronome support')}<select value={settings.clickTraining} onChange={e => change({ clickTraining: e.target.value as ImprovisationSettings['clickTraining'] })}><option value="steady">{t('Every bar')}</option><option value="alternate">{t('One bar on, one bar off')}</option><option value="fade">{t('Full bar, quiet bar, two silent bars')}</option></select></label>
+          <div className={styles.customRestGrid} role="group" aria-label={t('Metronome dropout bars')}><strong>{t('Drop the click during these player bars')}</strong>{Array.from({ length: settings.bars }, (_, index) => <button type="button" key={index} aria-pressed={settings.clickDropoutBars.includes(index)} className={settings.clickDropoutBars.includes(index) ? styles.grooveOn : ''} onClick={() => change({ clickDropoutBars: settings.clickDropoutBars.includes(index) ? settings.clickDropoutBars.filter(bar => bar !== index) : [...settings.clickDropoutBars, index].sort((a, b) => a - b) })}>{t('Bar {bar}', { bar: index + 1 })}</button>)}</div>
+          {settings.clickDropoutBars.length > 0 && <small>{t('The click stays audible in the partner turn and drops out only on the selected player bars. Your hits remain measured against the session clock.')}</small>}
           <label>{t('Chord progression')}<select value={settings.progression} onChange={e => change({ progression: e.target.value as ImprovisationSettings['progression'] })}><option value="style">{t('Follow musical style')}</option><option value="one-chord">{t('One-chord groove')}</option><option value="blues">{t('12-bar blues')}</option><option value="pop">{t('Pop · I–V–vi–IV')}</option><option value="jazz">{t('Jazz · ii–V–I–vi')}</option></select></label>
           <label>{t('Key')}<select value={settings.key} onChange={e => change({ key: e.target.value as ImprovisationSettings['key'] })}>{(['C', 'D', 'F', 'G', 'Bb'] as const).map(key => <option value={key} key={key}>{key}</option>)}</select></label>
           <label>{t('Accompaniment texture')}<select value={settings.accompaniment} onChange={e => change({ accompaniment: e.target.value as ImprovisationSettings['accompaniment'] })}><option value="bass">Bass line</option><option value="chords">Chord voicings</option><option value="bass-and-chords">Bass and chords</option></select></label>
@@ -861,13 +895,13 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       {settings.adaptiveDrummer && settings.mode === 'trading' && <p>{position.phase === 'partner' && position.phrase >= 2 ? t(adaptationLabel) : t('The virtual drummer uses your last two scored turns to shape a later phrase.')}</p>}
       <div className={styles.pads} role="group" aria-label={t('Drum pads')}>{pads.map(pad => <button data-improvisation-pad type="button" key={pad.instrument} disabled={(!checking && !calibration?.active && !touchPressureCalibration && (position.phase !== 'player' || remotePlayer !== null && position.activePlayer !== remotePlayer || settings.mode === 'ensemble' && (activeEnsemble?.role === 'listen' || activeEnsemble?.role !== undefined && activeEnsemble.role !== 'open' && activeEnsemble.role !== pad.instrument))) || (input !== 'keyboard' && input !== 'touch')} onPointerDown={event => { if (input === 'touch') handleTouchStrike(pad.instrument, event); }} onClick={event => { if (input === 'keyboard' || event.detail === 0) receiveHit(pad.instrument, input === 'touch' ? 'touch' : 'keyboard'); }}><span>{t(pad.label)}</span><kbd>{pad.key}</kbd></button>)}</div>
     </section>
-    {result && <ImprovisationRecap result={result} headingRef={resultHeading} disabled={active} canExportPack={Boolean(reviewTake?.hits.length && result.input !== 'unscored')} onExportPack={exportResponsePack} onUpdate={updateResult} onRepeat={(phrase, slower) => { setPathStep(null); void start(repeatPhraseSettings(result.settings, phrase, slower)); }} />}
-    {reviewTake && <ImprovisationReplay key={reviewTake.id} take={reviewTake} disabled={active || checkLoading || checking} saved={takes.some(take => take.id === reviewTake.id)} teacherAnnotations={teacherFeedback.filter(comment => comment.session_played_at === reviewTake.createdAt).map(comment => ({ phrase_index: comment.phrase_index, bar_index: comment.bar_index, beat_index: comment.beat_index, subdivision_index: comment.subdivision_index, voice: comment.voice, body: comment.body }))} onSendToSongBuilder={take => {
+    {result && <ImprovisationRecap result={result} headingRef={resultHeading} disabled={active} canExportPack={Boolean(reviewTake?.hits.length && result.input !== 'unscored' && result.id === reviewTake.id)} onExportPack={exportResponsePack} onUpdate={updateResult} onRepeat={(phrase, slower) => { setPathStep(null); void start(repeatPhraseSettings(result.settings, phrase, slower)); }} />}
+    {reviewTake && <ImprovisationReplay key={reviewTake.id} take={reviewTake} disabled={active || checkLoading || checking} saved={takes.some(take => take.id === reviewTake.id)} onRetakeBar={input === 'unscored' ? undefined : beginBarRetake} onBookmarksChange={changeTakeBookmarks} teacherAnnotations={teacherFeedback.filter(comment => comment.session_played_at === reviewTake.createdAt).map(comment => ({ phrase_index: comment.phrase_index, bar_index: comment.bar_index, beat_index: comment.beat_index, subdivision_index: comment.subdivision_index, voice: comment.voice, body: comment.body }))} onSendToSongBuilder={take => {
       try { sessionStorage.setItem(IMPROVISATION_SONG_TRANSFER_KEY, JSON.stringify(createImprovisationSongProject(take))); router.push('/song-builder?fromImprovisation=1'); }
       catch (error) { setMessage(error instanceof Error ? error.message : t('Could not prepare this take for Song Builder.')); }
     }} onSave={name => {
       if (takes.length >= 12 || takes.reduce((total, take) => total + take.hits.length, 0) + reviewTake.hits.length > 50000) { setMessage(t('Delete a saved take before saving more drum events.')); return; }
-      persistTakes([...takes, { id: reviewTake.id, name, createdAt: reviewTake.createdAt, settings: reviewTake.settings, phrases: reviewTake.phrases, hits: reviewTake.hits, ...(reviewTake.drummerSettings ? { drummerSettings: reviewTake.drummerSettings } : {}) }]);
+      persistTakes([...takes, { id: reviewTake.id, name, createdAt: reviewTake.createdAt, settings: reviewTake.settings, phrases: reviewTake.phrases, hits: reviewTake.hits, ...(reviewTake.drummerSettings ? { drummerSettings: reviewTake.drummerSettings } : {}), ...(reviewTake.bookmarks ? { bookmarks: reviewTake.bookmarks } : {}), ...(reviewTake.focus ? { focus: reviewTake.focus } : {}) }]);
     }} />}
     {reviewTake && !reviewTake.demo && <ImprovisationPhraseShape key={reviewTake.id} take={reviewTake} phrase={Math.min(position.phrase, reviewTake.phrases - 1)} />}
     <ImprovisationTakeCompare takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} />

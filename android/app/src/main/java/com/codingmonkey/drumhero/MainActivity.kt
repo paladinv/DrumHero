@@ -474,6 +474,7 @@ private fun DrumHeroApp() {
                     } else ErrorScreen()
                     2 -> SongLibraryScreen(
                         songs = personalSongs,
+                        recentSessions = recentSessions,
                         onOpenProgress = { tab = 5 },
                         onPracticeBar = { pattern -> requestedSongPattern = pattern; requestedTrainerBpm = pattern.bpm; requestedTrainerRepetitions = 4; requestedPatternRequestId += 1; tab = 3 },
                         pendingImport = pendingSongImportReview,
@@ -719,6 +720,7 @@ internal fun portableSongSightPatterns(songs: List<JSONObject>): List<DrumPatter
 @Composable
 private fun SongLibraryScreen(
     songs: List<JSONObject>,
+    recentSessions: List<AndroidPracticeSession>,
     onOpenProgress: () -> Unit,
     onPracticeBar: (DrumPattern) -> Unit,
     pendingImport: JSONObject?,
@@ -732,6 +734,10 @@ private fun SongLibraryScreen(
     onDeleteSong: suspend (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val latestSessionByPattern = remember(recentSessions) {
+        recentSessions.groupBy { it.patternId }.mapValues { (_, sessions) -> sessions.first() }
+    }
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var editingSong by remember { mutableStateOf<JSONObject?>(null) }
     var importSaveMessage by remember { mutableStateOf("") }
@@ -836,6 +842,18 @@ private fun SongLibraryScreen(
                                         Button(onClick = { onPracticeBar(score) }, modifier = Modifier.semantics { contentDescription = "$practiceBarLabel · ${score.name}" }) {
                                             Text(practiceBarLabel)
                                         }
+                                    }
+                                    latestSessionByPattern[score.id]?.let { session ->
+                                        val playedDate = runCatching {
+                                            DateFormat.getDateFormat(context).format(Date.from(java.time.Instant.parse(session.playedAt)))
+                                        }.getOrDefault(session.playedAt.take(10))
+                                        val historyText = stringResource(R.string.song_bar_last_practice, session.accuracy, playedDate)
+                                        Text(
+                                            historyText,
+                                            fontSize = 12.sp,
+                                            color = Color.DarkGray,
+                                            modifier = Modifier.semantics { contentDescription = historyText },
+                                        )
                                     }
                                 }
                             }

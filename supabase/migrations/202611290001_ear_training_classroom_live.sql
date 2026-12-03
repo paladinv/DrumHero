@@ -25,7 +25,7 @@ with check (
     then case
       when extension = 'presence' then public.is_drum_classroom_owner(split_part(realtime.topic(), ':', 2)::uuid)
         or public.is_drum_classroom_member(split_part(realtime.topic(), ':', 2)::uuid)
-      when extension = 'broadcast' then public.is_drum_classroom_owner(split_part(realtime.topic(), ':', 2)::uuid)
+      when extension = 'broadcast' and event in ('lesson-cue', 'round-start') then public.is_drum_classroom_owner(split_part(realtime.topic(), ':', 2)::uuid)
       else false
     end
     else false

@@ -1,6 +1,7 @@
-import type { DrumPart } from './song-library';
+import type { DrumPart, SongSection } from './song-library';
 import type { SongInstrument } from './types';
 import type { ArrangementBar } from './song-builder';
+import { meterBeats } from './song-builder';
 
 export type BackingHitSuggestion = { timeSeconds: number; voice: 'kick' | 'snare' | 'hihat' | 'openhat' | 'tom' | 'crash' | 'ride'; confidence: number; voiceConfidence?: number };
 export type BackingAudioAnalysis = { bpm: number; firstBeatSeconds: number; analyzedSeconds: number; hits: BackingHitSuggestion[] };
@@ -390,4 +391,125 @@ export function backingSuggestionsForArrangement(analysis: BackingAudioAnalysis,
     partId: group.bar.partId, partName: group.bar.partName,
     hits: [...group.hits.values()].sort((a, b) => a.step - b.step), confidence: group.confidence / Math.max(1, group.count)
   })).sort((a, b) => a.barIndex - b.barIndex);
+}
+
+/** Build a local, editable notation draft from reviewed transient candidates. */
+export function audioAnalysisToSongSections(
+  analysis: BackingAudioAnalysis,
+  meter: string,
+  downbeatSeconds: number,
+  structure: ReferenceStructureSegment[] = [],
+): SongSection[] {
+  const beatsPerBar = meterBeats(meter);
+  if (!Number.isFinite(beatsPerBar) || beatsPerBar <= 0 || beatsPerBar > 32 || Math.abs(beatsPerBar * 2 - Math.round(beatsPerBar * 2)) > 0.001 || Math.abs(beatsPerBar * 4 - Math.round(beatsPerBar * 4)) > 0.001) {
+    throw new Error('This meter cannot be represented on the audio notation grid. Choose a different meter.');
+  }
+  if (!Number.isFinite(analysis.bpm) || analysis.bpm < 40 || analysis.bpm > 200 || !Number.isFinite(downbeatSeconds)) {
+    throw new Error('The audio tempo or downbeat is outside the supported range.');
+  }
+  const availableBeats = Math.max(0, (analysis.analyzedSeconds - downbeatSeconds) * analysis.bpm / 60);
+  const barCount = Math.ceil(availableBeats / beatsPerBar);
+  if (barCount < 1) throw new Error('Move the downbeat earlier so the audio contains at least one complete score measure.');
+  if (barCount > 8192) throw new Error('This track exceeds the 8,192-measure score limit. Trim it before creating the draft.');
+
+  const segments = structure
+    .filter(segment => Number.isInteger(segment.startMeasure) && Number.isInteger(segment.endMeasure) && segment.startMeasure >= 1 && segment.endMeasure >= segment.startMeasure)
+    .slice(0, 32);
+  const groups: Array<{ key: string; name: string; kind: SongSection['kind']; measures: number[]; repeatOf?: string }> = [];
+  for (let measure = 1; measure <= barCount; measure += 1) {
+    const sourceIndex = segments.findIndex(segment => measure >= segment.startMeasure && measure <= segment.endMeasure);
+    const source = sourceIndex >= 0 ? segments[sourceIndex] : undefined;
+    const key = source ? `source-${sourceIndex}` : 'unlabeled';
+    let group = groups.at(-1);
+    if (!group || group.key !== key) {
+      group = {
+        key,
+        name: source?.name.trim().slice(0, 80) || 'Audio draft',
+        kind: source?.kind ?? 'other',
+        measures: [],
+        repeatOf: source?.repeatOf,
+      };
+      groups.push(group);
+    }
+    group.measures.push(measure);
+  }
+  if (!groups.length) throw new Error('The detected song form does not contain any score measures.');
+
+  const splitAtPartLimit = (source: typeof groups) => source.flatMap(group => {
+    const chunks: typeof groups = [];
+    for (let offset = 0; offset < group.measures.length; offset += 256) {
+      const chunkIndex = Math.floor(offset / 256);
+      const measures = group.measures.slice(offset, offset + 256);
+      chunks.push({
+        ...group,
+        key: `${group.key}-${chunkIndex}`,
+        name: group.measures.length > 256 ? `${group.name} · ${chunkIndex + 1}`.slice(0, 80) : group.name,
+        measures,
+      });
+    }
+    return chunks;
+  });
+  let scoreGroups = splitAtPartLimit(groups);
+  if (scoreGroups.length > 32) {
+    scoreGroups = splitAtPartLimit([{
+      key: 'full-draft', name: 'Audio draft', kind: 'other',
+      measures: Array.from({ length: barCount }, (_, index) => index + 1),
+    }]);
+  }
+  if (scoreGroups.length > 32) throw new Error('The audio draft exceeds the supported section limit.');
+
+  const stepsPerBar = Math.round(beatsPerBar * 4);
+  type AudioDraftNote = { instrument: SongInstrument; step: number; velocity: number; accent: boolean; confidence: number };
+  const hitsByMeasure = new Map<number, Map<string, AudioDraftNote>>();
+  for (const candidate of analysis.hits) {
+    const beat = (candidate.timeSeconds - downbeatSeconds) * analysis.bpm / 60;
+    if (beat < 0 || beat >= barCount * beatsPerBar) continue;
+    const measureIndex = Math.floor(beat / beatsPerBar);
+    const step = Math.round((beat - measureIndex * beatsPerBar) * 4);
+    if (step < 0 || step >= stepsPerBar) continue;
+    const confidence = Math.min(candidate.confidence, candidate.voiceConfidence ?? candidate.confidence);
+    const hits = hitsByMeasure.get(measureIndex) ?? new Map<string, AudioDraftNote>();
+    const key = `${candidate.voice}:${step}`;
+    const previous = hits.get(key);
+    if (!previous || previous.confidence < confidence) hits.set(key, {
+      instrument: candidate.voice,
+      step,
+      velocity: Math.round(55 + candidate.confidence * 55),
+      accent: candidate.confidence > 0.72,
+      confidence,
+    });
+    hitsByMeasure.set(measureIndex, hits);
+  }
+
+  return scoreGroups.map(group => {
+    const parts: DrumPart[] = [];
+    const clips: SongSection['clips'] = [];
+    for (const measure of group.measures) {
+      const bestHits = hitsByMeasure.get(measure - 1) ?? new Map<string, AudioDraftNote>();
+      if (bestHits.size > 256) throw new Error(`Measure ${measure} has more than 256 detected notes. Raise the confidence filters or use a simpler meter.`);
+      const partId = crypto.randomUUID();
+      parts.push({
+        id: partId,
+        name: `Measure ${measure}`,
+        bpm: analysis.bpm,
+        beats: beatsPerBar,
+        subdivision: 16,
+        meter,
+        notes: 'Drafted from local audio onset estimates. Review the notation and correct voices before practice or sharing.',
+        hits: [...bestHits.values()].map(({ confidence: _confidence, ...hit }) => hit).sort((a, b) => a.step - b.step || a.instrument.localeCompare(b.instrument)),
+      });
+      clips?.push({ id: crypto.randomUUID(), partId, repeats: 1 });
+    }
+    return {
+      id: crypto.randomUUID(),
+      name: group.name,
+      kind: group.kind,
+      notes: `Local audio-analysis draft${group.repeatOf ? ` · possible repeat of ${group.repeatOf}` : ''}. Confirm the detected form and every note in notation.`,
+      parts,
+      clips,
+      repeats: 1,
+      bpm: analysis.bpm,
+      meter,
+    };
+  });
 }

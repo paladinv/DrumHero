@@ -21,6 +21,7 @@
     <string name="song_read_score">Lire la partition</string>
     <string name="song_hide_score">Masquer la partition</string>
     <string name="song_practice_bar">Travailler la mesure %1$d</string>
+    <string name="song_bar_last_practice">Dernière pratique notée · précision %1$d%% · %2$s</string>
     <string name="recording_title">Enregistrements d’entraînement</string>
     <string name="recording_back_tools">Retour aux outils</string>
     <string name="recording_score_link_next">Associer la prochaine prise à une partition (facultatif)</string>
