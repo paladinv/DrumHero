@@ -16,6 +16,12 @@ export type BuilderBacking = {
   solo?: boolean;
   bpm?: number;
   preservePitch?: boolean;
+  trimStart?: number;
+  trimEnd?: number;
+  fadeInSeconds?: number;
+  fadeOutSeconds?: number;
+  loopTrimmedRegion?: boolean;
+  sectionVolume?: Record<string, { from: number; to: number }>;
   source?: string;
   rights?: string;
 };

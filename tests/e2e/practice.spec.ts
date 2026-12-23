@@ -14,7 +14,7 @@ test("runs, pauses, resumes, and resets a practice round",async({page})=>{
 });
 
 test("changes tempo and pattern configuration",async({page})=>{
-  await page.getByLabel("Tempo").fill("120");await expect(page.getByText("120 BPM")).toBeVisible();await page.getByRole("combobox",{name:"Pattern"}).selectOption("five-four-drive");await expect(page.getByRole("heading",{name:"Five-Four Drive"})).toBeVisible();await expect(page.getByText("105 BPM")).toBeVisible();
+  await page.getByLabel("Tempo").fill("120");await expect(page.getByText("120 BPM")).toBeVisible();await page.getByRole("combobox",{name:"Pattern"}).selectOption("five-four-drive");await expect(page.getByRole("heading",{name:"Five-Four Drive"})).toBeVisible();await expect(page.getByLabel("Tempo")).toHaveValue("120");
 });
 
 test("scores keyboard and pad input and records a result",{tag:"@smoke"},async({page})=>{

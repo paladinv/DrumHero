@@ -8,6 +8,7 @@ export const IMPROVISATION_TAKES_KEY = 'drum-hero:improvisation-takes:v1';
 export const IMPROVISATION_REVIEW_QUEUE_KEY = 'drum-hero:improvisation-review-queue:v1';
 export const IMPROVISATION_MIDI_SEATS_KEY = 'drum-hero:improvisation-midi-seats:v1';
 export const IMPROVISATION_TOUCH_DYNAMICS_KEY = 'drum-hero:improvisation-touch-dynamics:v1';
+export const IMPROVISATION_GOALS_KEY = 'drum-hero:improvisation-goals:v1';
 export const BASIC_PROMPTS = ['free', 'backbeat', 'two-voices', 'space'] as const;
 export const IMPROVISATION_PROMPTS = [...BASIC_PROMPTS, 'motif', 'dynamics', 'rhythm', 'resolution'] as const;
 export const IMPROVISATION_STYLES = ['rock', 'funk', 'shuffle', 'blues', 'jazz'] as const;
@@ -15,14 +16,14 @@ export const IMPROVISATION_METERS = ['3/4', '4/4', '5/4', '6/8', '7/8'] as const
 export const PROMPT_LABELS = { free: 'Free exploration', backbeat: 'Keep a steady snare backbeat', 'two-voices': 'Use only kick and snare', space: 'Leave the final beat empty', motif: 'Repeat a motif, then change its ending', dynamics: 'Build from soft to loud', rhythm: 'Keep one recurring rhythm as the voices change', resolution: 'Finish with a clear resolution' } as const;
 export const REFLECTION_QUESTIONS = { free: 'What musical idea would you like to explore next?', backbeat: 'Did the backbeat support your ideas?', 'two-voices': 'How did you create variety with two voices?', space: 'Did the space feel intentional?', motif: 'Could you hear the original motif in your changed ending?', dynamics: 'Did the volume grow smoothly while the pulse stayed steady?', rhythm: 'Was the recurring rhythm recognizable on different drums?', resolution: 'Did your ending sound deliberate and complete?' } as const;
 export type ImprovisationPrompt = typeof IMPROVISATION_PROMPTS[number];
-export type ImprovisationInput = 'keyboard' | 'touch' | 'midi' | 'unscored';
+export type ImprovisationInput = 'keyboard' | 'touch' | 'midi' | 'microphone' | 'unscored';
 export type ImprovisationStyle = typeof IMPROVISATION_STYLES[number];
 export type ImprovisationMotifTask = { name: string; meter: typeof IMPROVISATION_METERS[number]; bars: 1 | 2 | 4 | 8; hits: Array<{ step: number; instrument: TrainerVoice }> };
 export type ImprovisationSettings = {
   mode: 'trading' | 'guided' | 'duet' | 'ensemble'; meter: typeof IMPROVISATION_METERS[number]; bpm: number; phrases: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; prompt: ImprovisationPrompt; cyclePrompts: boolean; bass: boolean; clickLevel: number;
   developmentOffset: number; challenge: 'none' | 'echo' | 'ending' | 'orchestrate' | 'development' | 'cross-3-2' | 'cross-5-4' | 'custom'; customChallenge: { hits: Array<{ step: number; instrument: Instrument }>; rests: number[]; allowed: Instrument[] }; answerVoice: Instrument; clickTraining: 'steady' | 'alternate' | 'fade'; clickDropoutBars: number[]; progression: 'style' | 'one-chord' | 'blues' | 'pop' | 'jazz'; bassLevel: number; accompaniment: 'bass' | 'chords' | 'bass-and-chords'; key: 'C' | 'D' | 'F' | 'G' | 'Bb'; leaveSpace: boolean; intention: string;
   groove: 'style' | 'straight' | 'half-time' | 'four-on-floor' | 'custom'; subdivision: 'eighth' | 'sixteenth' | 'triplet'; customGroove: { bars: 1 | 2 | 4; kick: number[]; snare: number[]; hihat: number[] }; adaptiveDrummer: boolean; playerOneName: string; playerTwoName: string;
-  bars: 1 | 2 | 4 | 8; openEnded: boolean; style: ImprovisationStyle; difficulty: 'beginner' | 'intermediate' | 'advanced'; density: 'sparse' | 'balanced' | 'busy'; response: 'copy' | 'vary' | 'contrast'; entry: Instrument | 'none'; audibleCues: boolean; fills: boolean; variationSeed: number; adaptiveTempo: boolean; pocketMs: number; swingRatio: number;
+  bars: 1 | 2 | 4 | 8; openEnded: boolean; style: ImprovisationStyle; difficulty: 'beginner' | 'intermediate' | 'advanced'; density: 'sparse' | 'balanced' | 'busy'; response: 'copy' | 'vary' | 'contrast'; entry: Instrument | 'none'; audibleCues: boolean; haptics: boolean; fills: boolean; variationSeed: number; adaptiveTempo: boolean; pocketMs: number; swingRatio: number;
   scoreReveal: 'full' | 'one-bar' | 'live';
   exchangePlan: Array<{ name?: string; prompt?: ImprovisationPrompt; groove?: ImprovisationSettings['groove']; bpm?: number; meter?: typeof IMPROVISATION_METERS[number]; bars?: 2 | 4 | 8 }>;
   sectionLoop: { section: number; repeats: number } | null;
@@ -30,7 +31,7 @@ export type ImprovisationSettings = {
   ensemblePlayers: Array<{ name: string; role: Instrument | 'open' | 'listen' }>;
   motifTask?: ImprovisationMotifTask;
 };
-export const DEFAULT_IMPROVISATION_SETTINGS: ImprovisationSettings = { mode: 'trading', meter: '4/4', bpm: 80, phrases: 4, prompt: 'free', cyclePrompts: false, bass: true, clickLevel: 0.5, bars: 4, openEnded: false, style: 'rock', difficulty: 'beginner', density: 'balanced', response: 'vary', entry: 'kick', audibleCues: false, fills: true, variationSeed: 0, adaptiveTempo: false, pocketMs: 0, swingRatio: 67, scoreReveal: 'full', exchangePlan: [], sectionLoop: null, kitMix: DEFAULT_DRUM_MIX, ensemblePlayers: [{ name: 'Player 1', role: 'open' }, { name: 'Player 2', role: 'open' }, { name: 'Player 3', role: 'open' }], developmentOffset: 0, challenge: 'none', customChallenge: { hits: [], rests: [], allowed: ['kick', 'snare'] }, answerVoice: 'tom', clickTraining: 'steady', clickDropoutBars: [], progression: 'style', bassLevel: 0.7, accompaniment: 'bass', key: 'C', leaveSpace: false, intention: '', groove: 'style', subdivision: 'eighth', customGroove: { bars: 1, kick: [0, 8], snare: [4, 12], hihat: [0, 4, 8, 12] }, adaptiveDrummer: false, playerOneName: 'Player 1', playerTwoName: 'Player 2' };
+export const DEFAULT_IMPROVISATION_SETTINGS: ImprovisationSettings = { mode: 'trading', meter: '4/4', bpm: 80, phrases: 4, prompt: 'free', cyclePrompts: false, bass: true, clickLevel: 0.5, bars: 4, openEnded: false, style: 'rock', difficulty: 'beginner', density: 'balanced', response: 'vary', entry: 'kick', audibleCues: false, haptics: false, fills: true, variationSeed: 0, adaptiveTempo: false, pocketMs: 0, swingRatio: 67, scoreReveal: 'full', exchangePlan: [], sectionLoop: null, kitMix: DEFAULT_DRUM_MIX, ensemblePlayers: [{ name: 'Player 1', role: 'open' }, { name: 'Player 2', role: 'open' }, { name: 'Player 3', role: 'open' }], developmentOffset: 0, challenge: 'none', customChallenge: { hits: [], rests: [], allowed: ['kick', 'snare'] }, answerVoice: 'tom', clickTraining: 'steady', clickDropoutBars: [], progression: 'style', bassLevel: 0.7, accompaniment: 'bass', key: 'C', leaveSpace: false, intention: '', groove: 'style', subdivision: 'eighth', customGroove: { bars: 1, kick: [0, 8], snare: [4, 12], hihat: [0, 4, 8, 12] }, adaptiveDrummer: false, playerOneName: 'Player 1', playerTwoName: 'Player 2' };
 export type ImprovisationPhase = 'idle' | 'loading' | 'count-in' | 'partner' | 'player' | 'paused' | 'complete' | 'stopped';
 export type ImprovisationHit = { instrument: TrainerVoice; atMs: number; velocity?: number; articulation?: MidiArticulation };
 export type ImprovisationPosition = { phase: ImprovisationPhase; elapsedMs: number; phrase: number; bar: number; beat: number; prompt: ImprovisationPrompt; warning: boolean; activePlayer: number | null };
@@ -124,6 +125,7 @@ export function normalizeImprovisationSettings(value: Partial<ImprovisationSetti
     ...(motifTask ? { motifTask } : {}),
     entry: value.entry === 'none' || VOICES.includes(value.entry as Instrument) ? value.entry! : 'kick',
     audibleCues: value.audibleCues === true,
+    haptics: value.haptics === true,
     fills: value.fills !== false,
     variationSeed: Number.isInteger(value.variationSeed) ? Math.max(0, Math.min(1000000, value.variationSeed!)) : 0,
     adaptiveTempo: value.adaptiveTempo === true,
@@ -197,6 +199,9 @@ export function promptForPhrase(settings: ImprovisationSettings, phrase: number)
 }
 export function improvisationPosition(settings: ImprovisationSettings, elapsedMs: number): ImprovisationPosition {
   const totalDuration = sessionDuration(settings), complete = !settings.openEnded && elapsedMs >= totalDuration;
+  if (elapsedMs < 0) {
+    return { phase: 'count-in', elapsedMs: 0, phrase: 0, bar: 1, beat: 1, prompt: improvisationPhraseSettings(settings, 0).prompt, warning: false, activePlayer: null };
+  }
   const elapsed = Math.max(0, elapsedMs);
   let phrase = 0, start = 0, segmentElapsed = 0, phraseSettings = improvisationPhraseSettings(settings, 0);
   const limit = settings.openEnded ? 1000 : sessionPhraseCount(settings);
@@ -290,7 +295,7 @@ export function virtualDrummerPhrase(phrase: number, settings = DEFAULT_IMPROVIS
         if (!(finalBar && pulse === numerator - 1)) {
           const accent = pulse === 0;
           add(at, 'hihat', accent ? 92 : 72);
-          const subdivisions = swing && denominator === 4 ? [stepsPerPulse * settings.swingRatio / 100] : denominator === 4
+          const subdivisions = swing && denominator === 4 ? [stepsPerPulse * swingRatioValue(settings)] : denominator === 4
             ? settings.subdivision === 'eighth' ? [2] : settings.subdivision === 'sixteenth' ? [1, 2, 3] : [4 / 3, 8 / 3]
             : settings.subdivision === 'eighth' ? [] : settings.subdivision === 'sixteenth' ? [1] : [2 / 3, 4 / 3];
           if (settings.density !== 'sparse' || busy) for (const offset of subdivisions) add(at + offset, 'hihat', 58);
@@ -458,12 +463,17 @@ export function notationFlagCount(settings: ImprovisationSettings, step: number)
 export function timingDistance(settings: ImprovisationSettings, localMs: number) {
   return Math.abs(localMs - nearestTimingPosition(settings, localMs));
 }
+function swingRatioValue(settings: ImprovisationSettings) {
+  return settings.swingRatio === 67 ? 2 / 3 : settings.swingRatio / 100;
+}
 export function nearestTimingPosition(settings: ImprovisationSettings, localMs: number) {
   const grid = timingGridDuration(settings), regular = Math.round(localMs / grid) * grid;
   if (!isSwing(settings)) return regular;
   const { denominator } = meterParts(settings), pulseMs = 60000 / settings.bpm * (denominator === 4 ? 1 : 0.5);
-  const pulse = Math.round(localMs / pulseMs), swing = (pulse + settings.swingRatio / 100) * pulseMs;
-  return Math.abs(localMs - swing) < Math.abs(localMs - regular) ? swing : regular;
+  const pulse = Math.floor(localMs / pulseMs);
+  const ratio = swingRatioValue(settings);
+  const candidates = [pulse - 1, pulse, pulse + 1].flatMap(index => [index * pulseMs, (index + ratio) * pulseMs]);
+  return candidates.reduce((nearest, candidate) => Math.abs(localMs - candidate) < Math.abs(localMs - nearest) ? candidate : nearest, regular);
 }
 export function summarizeImprovisation(settings: ImprovisationSettings, hits: ImprovisationHit[], input: ImprovisationInput, count: number = sessionPhraseCount(settings)): ImprovisationPhraseSummary[] {
   const orderedHits = hits.filter(hit => Number.isFinite(hit.atMs)).slice().sort((a, b) => a.atMs - b.atMs);
@@ -607,7 +617,7 @@ export function parseImprovisationHistory(raw: string | null): ImprovisationSumm
     const summaries: ImprovisationSummary[] = [];
     for (const item of data.sessions.slice(-50)) {
       const settings = validSettings(item?.settings);
-      if (!settings || item.version !== 1 || typeof item.id !== 'string' || !item.id || item.id.length > 100 || typeof item.playedAt !== 'string' || !Number.isFinite(Date.parse(item.playedAt)) || !['keyboard', 'touch', 'midi', 'unscored'].includes(item.input) || !Array.isArray(item.phrases) || (!settings.openEnded && item.phrases.length !== sessionPhraseCount(settings)) || item.phrases.length < 1 || item.phrases.length > 1000) continue;
+      if (!settings || item.version !== 1 || typeof item.id !== 'string' || !item.id || item.id.length > 100 || typeof item.playedAt !== 'string' || !Number.isFinite(Date.parse(item.playedAt)) || !['keyboard', 'touch', 'midi', 'microphone', 'unscored'].includes(item.input) || !Array.isArray(item.phrases) || (!settings.openEnded && item.phrases.length !== sessionPhraseCount(settings)) || item.phrases.length < 1 || item.phrases.length > 1000) continue;
       const phrases: ImprovisationPhraseSummary[] = [];
       for (let index = 0; index < item.phrases.length; index++) {
         const p = item.phrases[index];

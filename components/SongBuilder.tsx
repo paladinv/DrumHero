@@ -7,7 +7,7 @@ import { CUSTOM_GROOVES_EVENT, readCustomGrooves, writeCustomGrooves } from "@/l
 import { grooves } from "@/lib/curriculum";
 import { assertArrangementChangesAllowed, allSongs, emptySongLibrary, newSong, normalizeSong, readSongLibrary, songPartEvidenceFingerprint, writeSongLibrary, type ArrangementSaveOptions, type DrumPart, type DrumSong, type SongClip, type SongLibraryState, type SongSection } from "@/lib/song-library";
 import { learnerProfileIdFromBrowser } from "@/lib/learner-profiles";
-import { buildArrangementBars, BUILDER_VOICES, cleanMeterLabel, gridBeatLabel, grooveToPart, humanizeArrangementBars, makeBlankPart, meterBeats, partStepCount, sectionClips, varyDrumPart, VOICE_LABEL as BASE_VOICE_LABEL, type ArrangementBar, type GrooveVariation } from "@/lib/song-builder";
+import { buildArrangementBars, BUILDER_VOICES, cleanMeterLabel, gridBeatLabel, grooveToPart, humanizeArrangementBars, makeBlankPart, meterBeats, partStepCount, sectionClips, songHitPassesProbability, songHitPassesRepeatCondition, varyDrumPart, VOICE_LABEL as BASE_VOICE_LABEL, type ArrangementBar, type GrooveVariation } from "@/lib/song-builder";
 import { arrangementCompressedAudio, arrangementMidi, arrangementMusicXml, arrangementStemsZip, arrangementWav, canvasPng, canvasesPdf, drawNotationPage, paginateNotation, notationBarAtPoint, notationCellAtPoint, zipFiles, SHEET_WIDTH, SHEET_HEIGHT, type NotationView } from "@/lib/song-builder-export";
 import { createGroovePack, mergeGroovePack, parseGroovePack } from "@/lib/groove-packs";
 import { BUILTIN_MIDI_MAP_PRESETS, DEFAULT_SONG_BUILDER_SETTINGS, normalizeSongBuilderSettings, readSongBuilderSettings, SONG_INSTRUMENTS, writeSongBuilderSettings, type SongBuilderExportPreset, type SongBuilderKitPreset, type SongBuilderMidiControlAction, type SongBuilderMidiMapPreset, type SongBuilderPerformancePreset, type SongBuilderSettings } from "@/lib/song-builder-settings";
@@ -264,6 +264,9 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
   const sharedTransportRef = useRef<SharedTransportMessage | null>(null);
   const lastCountRef = useRef(-1);
   const cueIndexRef = useRef(0);
+  const liveFormJumpedRef = useRef(new Set<string>());
+  const liveFormVisitedRef = useRef(new Set<string>());
+  const liveVampAdvanceRef = useRef(new Set<string>());
   const previousPositionRef = useRef("");
   const requestRef = useRef(0);
   const pausedAtRef = useRef(0);
@@ -856,6 +859,7 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
   const scoreRangeStart = Math.max(0, Math.min(lastScoreBar, practiceRangeStart - 1));
   const scoreRangeEnd = practiceRangeEnd === 0 ? lastScoreBar : Math.max(scoreRangeStart, Math.min(lastScoreBar, practiceRangeEnd - 1));
   const activePlaybackBar = position ? playbackBars[position.barIndex] : undefined;
+  const activeLiveFormSection = activePlaybackBar ? song?.sections.find(item=>item.id===activePlaybackBar.sectionId) : undefined;
   const scoreActiveBar = position
     ? playScope === "song" ? position.barIndex : fullSongBars.findIndex(bar => bar.sectionId === activePlaybackBar?.sectionId && bar.sectionBar === activePlaybackBar?.sectionBar && bar.sectionRepeat === activePlaybackBar?.sectionRepeat && bar.clipId === activePlaybackBar?.clipId && bar.clipRepeat === activePlaybackBar?.clipRepeat && bar.partId === activePlaybackBar?.partId)
     : seekBar ?? -1;
@@ -1372,10 +1376,15 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
     const queue = (pattern: DrumPart | undefined, offset: number, fromBeat: number, toBeat: number, tempo=bpm) => {
       if (!pattern) return;
       for (const hit of pattern.hits) {
+        const full=hit as DrumPart["hits"][number];
+        if(!songHitPassesRepeatCondition(full.condition,0,1)||!songHitPassesProbability(full.probability,`${song?.id??"song"}:${pattern.id}:context:${hit.instrument}:${hit.step}`))continue;
         const beat = hit.step * 4 / pattern.subdivision;
         if (beat < fromBeat || beat >= toBeat) continue;
-        const timer = window.setTimeout(() => audio.hit(hit.instrument, hit.accent, hit.velocity ?? (hit.accent ? 118 : 86)), Math.max(0, offset + (beat - fromBeat) * 60_000 / tempo));
-        previewTimersRef.current.push(timer);
+        const ratchets=full.ratchet??1;
+        for(let strike=0;strike<ratchets;strike+=1){
+          const timer = window.setTimeout(() => audio.hit(hit.instrument, hit.accent&&strike===0, Math.max(1,(full.velocity ?? (full.ghost?38:hit.accent?118:86))-(strike?8:0)),full.articulation==="choke"), Math.max(0, offset + (beat - fromBeat) * 60_000 / tempo + strike*60_000/tempo*4/pattern.subdivision/ratchets));
+          previewTimersRef.current.push(timer);
+        }
       }
     };
     const beforeDuration=(part.beats-previousStart)*quarterMs,fillDuration=fillPart.beats*quarterMs,nextBeats=Math.min(contextBeats,nextPart?.beats??0),nextDuration=nextBeats*60_000/nextBpm;
@@ -1405,20 +1414,25 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
     const quarterMs = 60_000 / bpm;
     const stepMs = quarterMs * 4 / source.subdivision;
     const loopMs = source.beats * quarterMs;
-    for (let repeat = 0; repeat < 2; repeat += 1) {
-      const hits = 'songPattern' in source && source.songPattern ? source.songPattern.hits : source.hits;
+    const hits = 'songPattern' in source && source.songPattern ? source.songPattern.hits : source.hits;
+    const previewRepeats=Math.max(2,...hits.map(hit=>{const condition=(hit as DrumPart["hits"][number]).condition;return condition==="every-4"?4:condition==="every-3"?3:2;}));
+    for (let repeat = 0; repeat < previewRepeats; repeat += 1) {
       hits.forEach((hit) => {
         const full = hit as DrumPart['hits'][number];
-        for (const [delay,scale] of expressionStrikes(full.articulation,stepMs)) {
-          const timer = window.setTimeout(() => audio.hit(full.articulation==='foot-splash'?'openhat':hit.instrument,hit.accent,Math.round((full.velocity ?? (full.ghost?38:hit.accent?118:86))*scale),full.articulation==='choke'),Math.max(0,repeat*loopMs+hit.step*stepMs+(full.timingOffsetMs??0)+delay));
-          previewTimersRef.current.push(timer);
+        if(!songHitPassesRepeatCondition(full.condition,repeat,previewRepeats)||!songHitPassesProbability(full.probability,`${song?.id??"library"}:${source.id}:preview:${repeat}:${hit.instrument}:${hit.step}`))return;
+        const ratchets=full.ratchet??1;
+        for(let strike=0;strike<ratchets;strike+=1){
+          for (const [delay,scale] of expressionStrikes(full.articulation,stepMs)) {
+            const timer = window.setTimeout(() => audio.hit(full.articulation==='foot-splash'?'openhat':hit.instrument,hit.accent&&strike===0,Math.max(1,Math.round((full.velocity ?? (full.ghost?38:hit.accent?118:86))*(strike?0.9:1)*scale)),full.articulation==='choke'),Math.max(0,repeat*loopMs+hit.step*stepMs+(full.timingOffsetMs??0)+strike*stepMs/ratchets+delay));
+            previewTimersRef.current.push(timer);
+          }
         }
       });
     }
     previewTimersRef.current.push(window.setTimeout(() => {
       if (request === previewRequestRef.current) setPreviewSourceId("");
       previewTimersRef.current = [];
-    }, loopMs * 2));
+    }, loopMs * previewRepeats));
   };
 
   const moveClip = (clipId: string, offset: -1 | 1) => {
@@ -1962,8 +1976,28 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
     if(cue.kind==='hit'&&cue.instrument)sendMidiNoteCue(cue,at);
     if(cue.kind==='hit' && optionsRef.current.playDrums && cue.instrument) audioRef.current?.scheduleHit(cue.instrument,at,cue.accent,Math.max(1,Math.round((cue.velocity??86)*(cue.volumeScale??1))),cue.choke,cue.pan);
   };
-  const queueTrackAudio = (track:PlaybackTrack,startAt:number,now:number) => {
-    while(cueIndexRef.current<track.cues.length && startAt+track.cues[cueIndexRef.current].at<=now+120){
+  const nextLiveFormBoundary = (track:PlaybackTrack,elapsed=-Infinity) => {
+    const currentSong=songRef.current;
+    if(!currentSong)return undefined;
+    for(let index=0;index<track.bars.length;index+=1){
+      const source=track.bars[index]!;
+      if(track.bars[index+1]?.sectionId===source.sectionId)continue;
+      const section=currentSong.sections.find(item=>item.id===source.sectionId);
+      if(!section)continue;
+      const routeKey=`${section.id}:${source.index}`;
+      if(source.startsAt+source.duration+120<elapsed||liveFormVisitedRef.current.has(routeKey))continue;
+      const vamp=!!section.vampUntilCue&&!liveVampAdvanceRef.current.has(section.id);
+      const jumped=liveFormJumpedRef.current.has(section.id);
+      const target=section.liveJumpTargetId?track.bars.find(bar=>bar.sectionId===section.liveJumpTargetId):undefined;
+      const jump=!!section.liveJumpTargetId&&!!target&&!((section.liveJumpOnce??true)&&jumped);
+      if(!vamp&&!jump)continue;
+      const at=source.startsAt+source.duration;
+      return { at, source, target: vamp ? track.bars.find(bar=>bar.sectionId===section.id) : target, section, kind: vamp ? "vamp" as const : "jump" as const, routeKey };
+    }
+    return undefined;
+  };
+  const queueTrackAudio = (track:PlaybackTrack,startAt:number,now:number,stopAtTrackMs=Infinity) => {
+    while(cueIndexRef.current<track.cues.length && track.cues[cueIndexRef.current].at<stopAtTrackMs-0.01 && startAt+track.cues[cueIndexRef.current].at<=now+120){
       const cue=track.cues[cueIndexRef.current++];
       if(startAt+cue.at>=now-40)scheduleAudioCue(cue,startAt+cue.at);
     }
@@ -1989,7 +2023,7 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
         lastCountRef.current++;const at=countInStartRef.current+lastCountRef.current*clickDuration;
         if(optionsRef.current.metronome && at>=now-40)audioRef.current?.scheduleClick(at,lastCountRef.current===0);
       }
-      queueTrackAudio(track,startAt,now);
+      queueTrackAudio(track,startAt,now,nextLiveFormBoundary(track,now-startAt)?.at??Infinity);
       return;
     }
     if (playbackModeRef.current !== "playing") setPlaybackMode("playing");
@@ -1999,11 +2033,34 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
       capture.lastTickAt = now;
     }
     let elapsed = now - startAt;
+    for(let index=0;index<track.bars.length;index+=1){
+      const source=track.bars[index]!;
+      if(track.bars[index+1]?.sectionId===source.sectionId)continue;
+      const section=songRef.current?.sections.find(item=>item.id===source.sectionId);
+      if(section?.vampUntilCue&&liveVampAdvanceRef.current.has(section.id)&&elapsed>=source.startsAt+source.duration)liveVampAdvanceRef.current.delete(section.id);
+    }
+    const liveBoundary=nextLiveFormBoundary(track,elapsed);
+    if(liveBoundary&&elapsed>=liveBoundary.at&&liveBoundary.target){
+      const {source,target,section,kind,routeKey}=liveBoundary;
+      if(kind==="vamp"&&liveVampAdvanceRef.current.has(section.id))liveVampAdvanceRef.current.delete(section.id);
+      else{
+        if(kind==="jump"){liveFormVisitedRef.current.add(routeKey);if(section.liveJumpOnce??true)liveFormJumpedRef.current.add(section.id);}
+        const boundary=source.startsAt+source.duration,targetAt=target.startsAt;
+        startAtRef.current+=boundary-targetAt;
+        elapsed=now-startAtRef.current;
+        const sourceBeat=(source.arrangementBeatStart??0)+source.beats,targetBeat=target.arrangementBeatStart??0;
+        midiClockRef.current.loopBeats+=sourceBeat-targetBeat;
+        const nextCue=track.cues.findIndex(cue=>cue.at>=elapsed-40);
+        cueIndexRef.current=nextCue<0?track.cues.length:nextCue;
+        setMessage(kind==="vamp"?`Continuing after ${section.name}.`:`Live jump: ${section.name} → ${target.sectionName}.`);
+      }
+    }
     if (track.duration > 0 && elapsed >= track.duration) {
       if (optionsRef.current.loop) {
         let advanced=0;
         while(elapsed>=track.duration && advanced<100){
           startAtRef.current+=track.duration;
+          liveFormVisitedRef.current.clear();
           const offset=nextPracticeOffset();practiceLoopCountRef.current++;
           midiClockRef.current.loopBeats += track.bars.reduce((sum, bar) => sum + bar.beats, 0);
           practiceTempoOffsetRef.current=offset;track=buildPracticeTrackRef.current(offset);trackRef.current=track;
@@ -2023,8 +2080,9 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
         return;
       }
     }
-    queueTrackAudio(track,startAtRef.current,now);
-    if(optionsRef.current.loop && now+120>=startAtRef.current+track.duration){
+    const upcomingLiveBoundary=nextLiveFormBoundary(track,elapsed);
+    queueTrackAudio(track,startAtRef.current,now,upcomingLiveBoundary?.at??Infinity);
+    if(optionsRef.current.loop && !upcomingLiveBoundary && now+120>=startAtRef.current+track.duration){
       const nextTrack=buildPracticeTrackRef.current(nextPracticeOffset()),nextStart=startAtRef.current+track.duration;
       while(nextLoopScheduledRef.current<nextTrack.cues.length && nextStart+nextTrack.cues[nextLoopScheduledRef.current].at<=now+120){
         const cue=nextTrack.cues[nextLoopScheduledRef.current++];if(nextStart+cue.at>=now-40)scheduleAudioCue(cue,nextStart+cue.at);
@@ -2085,6 +2143,9 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
     buildPracticeTrackRef.current = buildTrack;
     practiceTempoOffsetRef.current = 0;
     practiceLoopCountRef.current = 0;
+    liveFormJumpedRef.current.clear();
+    liveFormVisitedRef.current.clear();
+    liveVampAdvanceRef.current.clear();
     const track = buildTrack(0);
     if (!track.duration || !track.bars.length) { setMessage("Add a pattern before starting playback."); return; }
     stopPlayback();
@@ -2933,6 +2994,7 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
         {playbackMode === "idle" || playbackMode === "finished" ? <button className="button" type="button" onClick={() => void startPlayback()}>{playbackMode === "finished" ? "Play again" : "Play"}</button> : <button className="button" type="button" onClick={pausePlayback} disabled={playbackMode === "loading" || playbackMode === "paused"}>Pause</button>}
         {playbackMode === "paused" && <button className="button-secondary" type="button" onClick={resumePlayback}>Resume</button>}
         <button className="button-secondary" type="button" onClick={() => { setMidiRecording(false); stopPlayback(); clearPreview(); }} disabled={playbackMode === "idle" && !previewSourceId}>Stop</button>
+        {activeLiveFormSection?.vampUntilCue&&["playing","paused","count-in"].includes(playbackMode)&&!liveVampAdvanceRef.current.has(activeLiveFormSection.id)&&<button className="button-secondary" type="button" onClick={()=>{liveVampAdvanceRef.current.add(activeLiveFormSection.id);setMessage(`${activeLiveFormSection.name} will continue at its next section boundary.`);}}>Release vamp · continue</button>}
         <button className="button-secondary" type="button" onClick={undo} disabled={!history.past.length || history.songId !== song.id || !["idle", "finished"].includes(playbackMode)} title="Undo (Ctrl/Cmd+Z)">Undo</button>
         <button className="button-secondary" type="button" onClick={redo} disabled={!history.future.length || history.songId !== song.id || !["idle", "finished"].includes(playbackMode)} title="Redo (Ctrl/Cmd+Shift+Z)">Redo</button>
         <label className="song-builder-check"><input type="checkbox" checked={playDrums} disabled={!['idle', 'finished'].includes(playbackMode)} onChange={(event) => setPlayDrums(event.target.checked)} /> Play drums</label>
@@ -3111,6 +3173,9 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
               <label>Repeat group<input maxLength={80} value={section.endingGroup ?? ""} placeholder="e.g. Verse loop" onChange={(event) => updateSection(section.id, (current) => ({ ...current, endingGroup: event.target.value.trim() || undefined }))} /></label>
               <label>Ending<select value={section.endingPass ?? 0} onChange={(event) => updateSection(section.id, (current) => ({ ...current, endingGroup: current.endingGroup || `repeat-${current.id.slice(0, 8)}`, endingPass: Number(event.target.value) === 1 || Number(event.target.value) === 2 ? Number(event.target.value) as 1 | 2 : undefined }))}><option value={0}>Shared section</option><option value={1}>First ending</option><option value={2}>Second ending</option></select></label>
               <label>Repeat group passes<input type="number" min={2} max={8} disabled={!section.endingGroup} value={section.endingRepeats ?? 2} onChange={(event) => updateSection(section.id, (current) => ({ ...current, endingRepeats: Math.max(2, Math.min(8, Number(event.target.value) || 2)) }))} /></label>
+              <label className="song-builder-check"><input type="checkbox" checked={section.vampUntilCue ?? false} onChange={event=>updateSection(section.id,current=>({...current,vampUntilCue:event.target.checked||undefined}))}/>Vamp this section until I release it during playback</label>
+              <label>Live jump after section<select value={section.liveJumpTargetId??""} onChange={event=>updateSection(section.id,current=>({...current,liveJumpTargetId:event.target.value||undefined,liveJumpOnce:event.target.value?(current.liveJumpOnce??true):undefined}))}><option value="">No live jump</option>{song.sections.filter(item=>item.id!==section.id).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              {section.liveJumpTargetId&&<label className="song-builder-check"><input type="checkbox" checked={section.liveJumpOnce??true} onChange={event=>updateSection(section.id,current=>({...current,liveJumpOnce:event.target.checked}))}/>Only jump once per playback</label>}<small>Live jumps apply when playing the full song. A vamp can also be released while playing this section.</small>
             </div>
             <div className="song-builder-section-kit"><strong>Section kit and mix · {section.kitMix ? "snapshot saved" : "song default"}</strong><p>Capture the current kit, levels, pan, pitch, decay, mutes, and solos for this section. Later mixer changes will not alter this snapshot.</p><div className="song-builder-actions"><button type="button" onClick={()=>updateSection(section.id,current=>({...current,kitMix:structuredClone(builderSettings.mix)}))}>Save current kit and mix to section</button><label>Apply saved kit preset to section<select value="" onChange={event=>{const preset=builderSettings.kitPresets.find(item=>item.id===event.target.value);if(preset)updateSection(section.id,current=>({...current,kitMix:structuredClone(preset.mix)}));}}><option value="">Choose preset…</option>{builderSettings.kitPresets.map(preset=><option key={preset.id} value={preset.id}>{preset.name}</option>)}</select></label>{section.kitMix&&<button type="button" onClick={()=>updateSection(section.id,current=>({...current,kitMix:undefined}))}>Use song default mix</button>}</div><div className="song-builder-actions"><button type="button" disabled={!section.kitMix||!(["idle","finished"].includes(playbackMode))} aria-pressed={previewSourceId===`section-mix:${section.id}:saved`} onClick={()=>void auditionSectionMix(true)}>{previewSourceId===`section-mix:${section.id}:saved`?"Stop saved kit audition":"Audition saved section kit"}</button><button type="button" disabled={!(["idle","finished"].includes(playbackMode))} aria-pressed={previewSourceId===`section-mix:${section.id}:default`} onClick={()=>void auditionSectionMix(false)}>{previewSourceId===`section-mix:${section.id}:default`?"Stop default kit audition":"Audition song default kit"}</button></div></div>
             <div className="song-builder-clips-heading"><h3>Measure sequence</h3><div className="song-builder-actions"><button type="button" onClick={addBlankPattern}>Add blank pattern</button><button type="button" onClick={() => duplicateSection()}>Duplicate section</button></div></div>
@@ -3172,7 +3237,7 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
                   const isPlayhead = position?.partId === part.id && position.step === step;
                   const articulationName = hit?.articulation && hit.articulation !== "normal" ? hit.articulation.replace("foot-splash", "foot splash") : "";
                   const glyph = hit?.articulation && hit.articulation !== "normal" ? ({ flam: "fl", drag: "dr", buzz: "z", "foot-splash": "FS", roll: "rr", choke: "+" } as const)[hit.articulation] : hit?.ghost ? "g" : hit?.accent ? "◆" : hit ? "●" : "·";
-                  return <button className={`${hit ? "hit" : ""} ${hit?.accent ? "accented" : ""} ${hit?.ghost ? "ghost" : ""} ${beatLabels[step] ? "beat-start" : ""} ${step > 0 && step % stepsPerMeasure === 0 ? "measure-start" : ""} ${isPlayhead ? "playhead" : ""} ${selectedCells.includes(`${voice}:${step}`) ? "selected-cell" : ""}`} key={step} type="button" role="gridcell" data-song-voice={voiceIndex} data-song-step={step} tabIndex={voiceIndex===Math.min(gridVoices.length-1,gridFocus.voice)&&step===Math.min(partStepCount(part)-1,gridFocus.step)?0:-1} onFocus={()=>setGridFocus({voice:voiceIndex,step})} aria-label={`${VOICE_LABEL[voice]} step ${step + 1}${beatLabels[step] ? `, beat group ${beatLabels[step]}` : ""}: ${hit ? `${hit.ghost ? "ghost note" : hit.accent ? "accent" : "hit"}${articulationName ? `, ${articulationName}` : ""}` : "rest"}`} aria-selected={selectedCells.includes(`${voice}:${step}`)} onKeyDown={(event) => navigateGrid(event, voiceIndex, step)} onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.focus(); const modified = event.shiftKey || event.metaKey || event.ctrlKey; if(gridPaintMode==="select"&&!modified){event.preventDefault();setSelectedCell({instrument:voice,step});setSelectedCells(current=>current.includes(`${voice}:${step}`)?current.filter(key=>key!==`${voice}:${step}`):[...current,`${voice}:${step}`]);return;} if (modified) { event.preventDefault(); selectGridCell(event, voice, step); return; } if (gridPaintMode === "cycle") { event.preventDefault(); cycleCell(voice, step); return; } event.preventDefault(); selectGridCell(event, voice, step); const mode = gridPaintMode as "hit"|"erase"; strokeHistoryRef.current = { recorded: false }; paintRef.current = { pointerId: event.pointerId, mode }; paintGridCell(voice, step, mode); }} onPointerEnter={(event) => { const activePaint = paintRef.current; if (activePaint?.pointerId === event.pointerId) paintGridCell(voice, step, activePaint.mode); }} onClick={(event) => handleGridCellClick(event, voice, step)}>{glyph}</button>;
+                  return <button className={`${hit ? "hit" : ""} ${hit?.accent ? "accented" : ""} ${hit?.ghost ? "ghost" : ""} ${beatLabels[step] ? "beat-start" : ""} ${step > 0 && step % stepsPerMeasure === 0 ? "measure-start" : ""} ${isPlayhead ? "playhead" : ""} ${selectedCells.includes(`${voice}:${step}`) ? "selected-cell" : ""}`} key={step} type="button" role="gridcell" data-song-voice={voiceIndex} data-song-step={step} tabIndex={voiceIndex===Math.min(gridVoices.length-1,gridFocus.voice)&&step===Math.min(partStepCount(part)-1,gridFocus.step)?0:-1} onFocus={()=>setGridFocus({voice:voiceIndex,step})} aria-label={`${VOICE_LABEL[voice]} step ${step + 1}${beatLabels[step] ? `, beat group ${beatLabels[step]}` : ""}: ${hit ? `${hit.ghost ? "ghost note" : hit.accent ? "accent" : "hit"}${articulationName ? `, ${articulationName}` : ""}${(hit.probability??100)<100?`, ${hit.probability??100}% probability`:""}${hit.condition&&hit.condition!=="always"?`, ${hit.condition.replace(/-/g," ")}`:""}${hit.ratchet?`, ${hit.ratchet}-strike ratchet`:""}` : "rest"}`} aria-selected={selectedCells.includes(`${voice}:${step}`)} onKeyDown={(event) => navigateGrid(event, voiceIndex, step)} onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.focus(); const modified = event.shiftKey || event.metaKey || event.ctrlKey; if(gridPaintMode==="select"&&!modified){event.preventDefault();setSelectedCell({instrument:voice,step});setSelectedCells(current=>current.includes(`${voice}:${step}`)?current.filter(key=>key!==`${voice}:${step}`):[...current,`${voice}:${step}`]);return;} if (modified) { event.preventDefault(); selectGridCell(event, voice, step); return; } if (gridPaintMode === "cycle") { event.preventDefault(); cycleCell(voice, step); return; } event.preventDefault(); selectGridCell(event, voice, step); const mode = gridPaintMode as "hit"|"erase"; strokeHistoryRef.current = { recorded: false }; paintRef.current = { pointerId: event.pointerId, mode }; paintGridCell(voice, step, mode); }} onPointerEnter={(event) => { const activePaint = paintRef.current; if (activePaint?.pointerId === event.pointerId) paintGridCell(voice, step, activePaint.mode); }} onClick={(event) => handleGridCellClick(event, voice, step)}>{glyph}</button>;
                 })}</div>)}
               </div></div>
               <div className="song-builder-velocity-editor">
@@ -3195,7 +3260,7 @@ export function SongBuilder({ initialSongId = "" }: { initialSongId?: string }) 
                   })}
                 </div>
               </div>
-              <div className="song-builder-linked-variation"><strong>{part.linkedBaseId?`Variation of ${section.parts.find(p=>p.id===part.linkedBaseId)?.name??'base groove'} · ${part.linkOverrides?.length??0} local overrides`:'Base pattern'}</strong><button type="button" onClick={()=>{if(section.parts.length>=256||clips.length>=512){setMessage('This section is full.');return;}const next={...structuredClone(part),id:uid(),name:`${part.name} linked variation`,linkedBaseId:part.linkedBaseId??part.id,linkOverrides:part.linkOverrides??[],linkRemoved:part.linkRemoved??[]};const clip={id:uid(),partId:next.id,repeats:1};updateSection(section.id,current=>({...current,parts:[...current.parts,next],clips:[...sectionClips(current),clip]}));setActivePartId(next.id);setActiveClipId(clip.id);}}>Create linked variation</button>{part.linkedBaseId&&<><button type="button" onClick={()=>updatePart(part.id,current=>({...current,linkedBaseId:undefined,linkOverrides:undefined,linkRemoved:undefined}))}>Detach variation</button><button type="button" onClick={()=>{if(!confirm('Replace the base groove with this variation? Other linked variants inherit the changed base while keeping local overrides.'))return;try{const next=editLinkedPart({...section,parts:section.parts.map(p=>p.id===part.id?{...p,linkOverrides:[],linkRemoved:[]}:p)},part.linkedBaseId!,base=>({...base,hits:structuredClone(part.hits)}));updateSection(section.id,()=>next);}catch(error){setMessage(error instanceof Error?error.message:'The base could not be updated.');}}}>Update base from variation</button><button type="button" onClick={()=>{const base=section.parts.find(p=>p.id===part.linkedBaseId);if(base)updatePart(part.id,current=>({...current,hits:structuredClone(base.hits)}));}}>Reset local changes</button></>}</div><SongBuilderPlayability key={part.id} part={part} onChange={next=>updatePart(part.id,()=>next)}/><div className="song-builder-hit-tools"><span>{selectedHit && selectedCell ? `${VOICE_LABEL[selectedCell.instrument]} · step ${selectedCell.step + 1}` : "Select a hit to edit its dynamics and articulation."}</span><label>Velocity<input type="range" min={1} max={127} value={selectedHit?.velocity ?? (selectedHit?.ghost ? 38 : selectedHit?.accent ? 118 : 86)} disabled={!selectedHit} onChange={(event) => changeSelectedHit((hit) => ({ ...hit, velocity: Number(event.target.value) }))} /></label><label className="song-builder-check"><input type="checkbox" checked={selectedHit?.ghost ?? false} disabled={!selectedHit} onChange={(event) => changeSelectedHit((hit) => ({ ...hit, ghost: event.target.checked }))} /> Ghost note</label><label>Articulation<select value={selectedHit?.articulation ?? "normal"} disabled={!selectedHit} onChange={(event) => setSelectedArticulation(event.target.value as SongHitArticulation)}><option value="normal">Normal</option><option value="flam">Flam</option><option value="drag">Drag</option><option value="buzz">Buzz roll</option><option value="roll">Measured roll</option><option value="choke">Cymbal choke</option><option value="foot-splash">Hi-hat foot splash</option></select></label><label>Sticking<select value={selectedHit?.sticking ?? ""} disabled={!selectedHit} onChange={(event) => changeSelectedHit((hit) => ({ ...hit, sticking: event.target.value ? event.target.value as "R" | "L" : undefined }))}><option value="">None</option><option value="R">Right hand</option><option value="L">Left hand</option></select></label></div>
+              <div className="song-builder-linked-variation"><strong>{part.linkedBaseId?`Variation of ${section.parts.find(p=>p.id===part.linkedBaseId)?.name??'base groove'} · ${part.linkOverrides?.length??0} local overrides`:'Base pattern'}</strong><button type="button" onClick={()=>{if(section.parts.length>=256||clips.length>=512){setMessage('This section is full.');return;}const next={...structuredClone(part),id:uid(),name:`${part.name} linked variation`,linkedBaseId:part.linkedBaseId??part.id,linkOverrides:part.linkOverrides??[],linkRemoved:part.linkRemoved??[]};const clip={id:uid(),partId:next.id,repeats:1};updateSection(section.id,current=>({...current,parts:[...current.parts,next],clips:[...sectionClips(current),clip]}));setActivePartId(next.id);setActiveClipId(clip.id);}}>Create linked variation</button>{part.linkedBaseId&&<><button type="button" onClick={()=>updatePart(part.id,current=>({...current,linkedBaseId:undefined,linkOverrides:undefined,linkRemoved:undefined}))}>Detach variation</button><button type="button" onClick={()=>{if(!confirm('Replace the base groove with this variation? Other linked variants inherit the changed base while keeping local overrides.'))return;try{const next=editLinkedPart({...section,parts:section.parts.map(p=>p.id===part.id?{...p,linkOverrides:[],linkRemoved:[]}:p)},part.linkedBaseId!,base=>({...base,hits:structuredClone(part.hits)}));updateSection(section.id,()=>next);}catch(error){setMessage(error instanceof Error?error.message:'The base could not be updated.');}}}>Update base from variation</button><button type="button" onClick={()=>{const base=section.parts.find(p=>p.id===part.linkedBaseId);if(base)updatePart(part.id,current=>({...current,hits:structuredClone(base.hits)}));}}>Reset local changes</button></>}</div><SongBuilderPlayability key={part.id} part={part} onChange={next=>updatePart(part.id,()=>next)}/><div className="song-builder-hit-tools"><span>{selectedHit && selectedCell ? `${VOICE_LABEL[selectedCell.instrument]} · step ${selectedCell.step + 1}` : "Select a hit to edit its dynamics and articulation."}</span><label>Velocity<input type="range" min={1} max={127} value={selectedHit?.velocity ?? (selectedHit?.ghost ? 38 : selectedHit?.accent ? 118 : 86)} disabled={!selectedHit} onChange={(event) => changeSelectedHit((hit) => ({ ...hit, velocity: Number(event.target.value) }))} /></label><label className="song-builder-check"><input type="checkbox" checked={selectedHit?.ghost ?? false} disabled={!selectedHit} onChange={(event) => changeSelectedHit((hit) => ({ ...hit, ghost: event.target.checked }))} /> Ghost note</label><label>Articulation<select value={selectedHit?.articulation ?? "normal"} disabled={!selectedHit} onChange={(event) => setSelectedArticulation(event.target.value as SongHitArticulation)}><option value="normal">Normal</option><option value="flam">Flam</option><option value="drag">Drag</option><option value="buzz">Buzz roll</option><option value="roll">Measured roll</option><option value="choke">Cymbal choke</option><option value="foot-splash">Hi-hat foot splash</option></select></label><label>Sticking<select value={selectedHit?.sticking ?? ""} disabled={!selectedHit} onChange={(event) => changeSelectedHit((hit) => ({ ...hit, sticking: event.target.value ? event.target.value as "R" | "L" : undefined }))}><option value="">None</option><option value="R">Right hand</option><option value="L">Left hand</option></select></label><label>Probability · {selectedHit?.probability ?? 100}%<input type="range" min={0} max={100} step={5} value={selectedHit?.probability ?? 100} disabled={!selectedHit} onChange={event=>changeSelectedHit(hit=>({...hit,probability:Number(event.target.value)===100?undefined:Number(event.target.value)}))}/></label><label>Repeat condition<select value={selectedHit?.condition??"always"} disabled={!selectedHit} onChange={event=>changeSelectedHit(hit=>({...hit,condition:event.target.value==="always"?undefined:event.target.value as NonNullable<typeof hit.condition>}))}><option value="always">Every repeat</option><option value="first-repeat">First repeat</option><option value="last-repeat">Last repeat</option><option value="odd-repeats">Odd repeats</option><option value="even-repeats">Even repeats</option><option value="every-2">Every 2 repeats</option><option value="every-3">Every 3 repeats</option><option value="every-4">Every 4 repeats</option></select></label><label>Ratchet<select value={selectedHit?.ratchet??1} disabled={!selectedHit} onChange={event=>changeSelectedHit(hit=>({...hit,ratchet:Number(event.target.value)===1?undefined:Number(event.target.value) as 2|3|4}))}><option value={1}>Off</option><option value={2}>2 strikes</option><option value={3}>3 strikes</option><option value={4}>4 strikes</option></select></label><small>The arrangement and its exports reuse probability outcomes. Conditions use this clip’s repeat count; ratchets split a hit across its grid step.</small></div>
               <details className="song-builder-creative"><summary>Design a variation</summary><div className="song-builder-tool-fields">{([['Density',variationDensity,setVariationDensity],['Complexity',variationComplexity,setVariationComplexity],['Fill intensity',variationFill,setVariationFill]] as const).map(([label,value,setter])=><label key={label}>{label} · {value}%<input type="range" min={0} max={100} value={value} onChange={e=>setter(Number(e.target.value))}/></label>)}</div><button type="button" onClick={()=>{setVariationPreview(creativeVariation(part,variationDensity,variationComplexity,variationFill,variationSeed));setVariationSeed(n=>n+1);}}>Generate preview</button>{variationPreview&&<><SongBuilderNoteChanges before={part} after={variationPreview}/><p>{part.hits.length} original notes → {variationPreview.hits.length} variation notes. Original pattern stays unchanged.</p><p>{variationPreview.hits.slice(0,16).map(hit=>`${VOICE_LABEL[hit.instrument]} ${hit.step+1}`).join(' · ')}</p><button type="button" disabled={!["idle","finished"].includes(playbackMode)} onClick={()=>void previewSource(variationPreview)}>Audition variation</button><button type="button" onClick={()=>{if(section.parts.length>=256||clips.length>=512){setMessage('This section is full. Add another section first.');return;}clearPreview();const next=variationPreview;const clip={id:uid(),partId:next.id,repeats:1};updateSection(section.id,current=>({...current,parts:[...current.parts,next],clips:[...sectionClips(current),clip]}));setActiveClipId(clip.id);setActivePartId(next.id);setVariationPreview(null);}}>Insert editable variation</button><button type="button" onClick={()=>{clearPreview();setVariationPreview(null);}}>Discard preview</button></>}</details><div className="song-builder-actions"><label>Variation<select value={grooveVariation} onChange={(event) => setGrooveVariation(event.target.value as GrooveVariation)}><option value="snare-shift">Shift snare backbeat</option><option value="hat-lift">Add hi-hat offbeats</option><option value="half-time">Half-time feel</option><option value="double-time">Double-time hats</option></select></label><button className="button-secondary" type="button" onClick={createPatternVariation}>Create editable variation</button><button className="button-secondary" type="button" onClick={() => updatePart(part.id, (current) => ({ ...current, hits: [] }))}>Clear pattern</button><button className="button-secondary" type="button" onClick={removePattern}>Remove pattern</button></div>
             </> : <p>Select a clip or add a pattern to edit its notes.</p>}
           </section>

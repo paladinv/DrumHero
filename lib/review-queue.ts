@@ -3,10 +3,11 @@ import { allSongs, songPartPattern, type SongLibraryState } from "./song-library
 import type { ProgressState } from "./types";
 import type { TrainerRound } from "./trainer";
 import type { TrainerReviewReminder } from "./trainer-review-reminders";
+import { dueSightReviews, type SightAttempt } from "./sight-reading";
 
 export type ReviewQueueItem = {
   id: string;
-  kind: "song" | "lesson" | "trainer";
+  kind: "song" | "lesson" | "trainer" | "sight-reading";
   title: string;
   reason: string;
   reasonValues?: Record<string, string | number>;
@@ -17,7 +18,7 @@ export type ReviewQueueItem = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function buildReviewQueue(progress: ProgressState, rounds: TrainerRound[], library: SongLibraryState, now = Date.now(), reminders: TrainerReviewReminder[] = []): ReviewQueueItem[] {
+export function buildReviewQueue(progress: ProgressState, rounds: TrainerRound[], library: SongLibraryState, now = Date.now(), reminders: TrainerReviewReminder[] = [], sightHistory: SightAttempt[] = []): ReviewQueueItem[] {
   const items: ReviewQueueItem[] = [];
   const songs = allSongs(library);
   const dueSections = new Map<string, { songId: string; sectionId: string; dueAt: string }>();
@@ -102,6 +103,18 @@ export function buildReviewQueue(progress: ProgressState, rounds: TrainerRound[]
       reason: "A saved Trainer reminder is due for review.",
       href: `/trainer?pattern=${encodeURIComponent(reminder.patternId)}`,
       dueAt: reminder.dueAt,
+      priority: 1,
+    });
+  }
+
+  for (const review of dueSightReviews(sightHistory, undefined, now).slice(0, 3)) {
+    items.push({
+      id: `sight-reading:${review.settings.level}:${review.settings.meter}:${review.settings.focusRhythm}:${review.source}`,
+      kind: "sight-reading",
+      title: `${review.settings.level} sight reading · ${review.settings.meter} ${review.settings.focusRhythm}`,
+      reason: `This skill is due for review after ${review.intervalDays} days · ${Math.round(review.averageAccuracy)}% recent accuracy · ${review.settings.bpm} BPM · ${review.source}.`,
+      href: "/sight-reading",
+      dueAt: review.lastPlayedAt,
       priority: 1,
     });
   }

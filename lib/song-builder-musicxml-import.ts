@@ -239,8 +239,9 @@ export function previewMusicXmlImport(xml: string, fallbackTitle = "MusicXML imp
   return { title: title.slice(0, 120), artist: artist.slice(0, 120), measures, notes, sources: [...sources.values()].sort((a, b) => a.label.localeCompare(b.label)), warnings: dedupedWarnings };
 }
 
-function supportedTrainerSubdivision(beatPositions: number[], beats: number): number {
+function supportedTrainerSubdivision(beatPositions: number[], beats: number, measureBeats: number[] = []): number {
   const matches = (subdivision: number) => Number.isInteger(beats * subdivision / 4) &&
+    measureBeats.every(measure => Number.isInteger(measure * subdivision / 4)) &&
     beatPositions.every(beat => Math.abs(beat * subdivision / 4 - Math.round(beat * subdivision / 4)) < 0.015);
   for (let subdivision = 4; subdivision <= 240; subdivision += 4) if (matches(subdivision)) return subdivision;
   return 16;
@@ -273,7 +274,7 @@ export type TrainerMusicXmlPatterns = {
   warnings: string[];
 };
 
-/** Build a contiguous, single-meter and single-tempo MusicXML passage for Trainer. */
+/** Build a contiguous MusicXML passage for Trainer and retain each measure's meter and tempo. */
 export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPreview, mapping: TrainerMusicXmlMapping, firstMeasure: number, lastMeasure = firstMeasure): TrainerMusicXmlPatterns {
   if (!Number.isInteger(firstMeasure) || !Number.isInteger(lastMeasure) || firstMeasure < 1 || lastMeasure < firstMeasure || lastMeasure > preview.measures.length) {
     throw new Error("Choose a valid contiguous measure range from the imported score.");
@@ -281,9 +282,6 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
   if (lastMeasure - firstMeasure >= 8) throw new Error("Trainer imports up to eight measures at a time.");
   const measures = preview.measures.slice(firstMeasure - 1, lastMeasure);
   const first = measures[0]!;
-  if (measures.some(measure => measure.meter !== first.meter || measure.bpm !== first.bpm)) {
-    throw new Error("Choose measures that share one time signature and tempo. Import a new section when either changes.");
-  }
   const beats = measures.reduce((sum, measure) => sum + measure.beats, 0);
   if (beats > 32) throw new Error("This passage is longer than 32 beats. Choose a shorter range.");
   const measureStarts: number[] = [];
@@ -304,8 +302,14 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
   const warnings = new Set<string>();
   const makePattern = (assigned: typeof mapped, sourceView: boolean): Groove | null => {
     if (!assigned.length) return null;
-    const subdivision = supportedTrainerSubdivision(assigned.map(note => note.position), beats);
+    const subdivision = supportedTrainerSubdivision(assigned.map(note => note.position), beats, measures.map(measure => measure.beats));
     const totalSteps = Math.ceil(beats * subdivision / 4);
+    const trainerMeasures = measures.map((measure, index) => ({
+      startStep: Math.round(measureStarts[index]! * subdivision / 4),
+      stepCount: Math.round(measure.beats * subdivision / 4),
+      meter: measure.meter,
+      bpm: Math.max(40, Math.min(220, Math.round(measure.bpm))),
+    }));
     const merged = new Map<string, { step: number; instrument: TrainerVoice; accent?: boolean; sticking?: "R" | "L"; articulation?: "flam" | "drag" | "buzz"; flagCount?: number; tuplet?: { actualNotes: number; normalNotes: number }; grace?: true }>();
     for (const note of assigned) {
       const rawStep = note.position * subdivision / 4;
@@ -324,12 +328,13 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
       id: `custom-musicxml-preview-${sourceView ? "source" : "mapped"}-${firstMeasure}-${lastMeasure}`,
       name: `${preview.title} · ${range}`.slice(0, 60),
       level: "Intermediate",
-      description: `Imported from MusicXML · ${first.meter} · ${assigned.length} ${sourceView ? "recognized" : "mapped"} notes. Compare with the source score before practice.`,
+      description: `Imported from MusicXML · ${trainerMeasures.length} measures · ${assigned.length} ${sourceView ? "recognized" : "mapped"} notes. Compare with the source score before practice.`,
       subdivision,
       beats,
       defaultBpm: Math.max(40, Math.min(200, first.bpm)),
       tempoRange: [40, 200],
-      meter: firstMeasure === lastMeasure ? first.meter : `${lastMeasure - firstMeasure + 1} bars · ${first.meter}`,
+      meter: trainerMeasures.every(measure => measure.meter === first.meter) ? (firstMeasure === lastMeasure ? first.meter : `${lastMeasure - firstMeasure + 1} bars · ${first.meter}`) : "Mixed",
+      trainerMeasures,
       style: "Imported score",
       focus: `${range}; ${preview.artist}`.slice(0, 120),
       tags: ["musicxml-import", "review-source-score"],
@@ -339,6 +344,7 @@ export function createTrainerPatternsFromMusicXmlPreview(preview: MusicXmlPrevie
   };
   const pattern = makePattern(mapped, false)!;
   const sourcePattern = makePattern(sourceMapped, true);
+  if (measures.some(measure => measure.meter !== first.meter || measure.bpm !== first.bpm)) warnings.add("This passage changes meter or tempo. The Trainer keeps those changes at their original measure boundaries.");
   if (sourceMapped.some(note => note.tuplet) && pattern.subdivision === 16 && sourceMapped.some(note => note.tuplet && Math.abs(note.position * pattern.subdivision / 4 - Math.round(note.position * pattern.subdivision / 4)) > 0.015)) warnings.add("Some tuplet positions could not be represented exactly on the selected Trainer grid; compare them with the source score.");
   return {
     pattern, sourcePattern,

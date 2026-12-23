@@ -120,6 +120,7 @@ export function summarizeTrainerProgress(rounds: TrainerRound[], current: Traine
 }
 
 function getPatternBarCount(pattern: PracticePattern) {
+  if (pattern.trainerMeasures?.length) return pattern.trainerMeasures.length;
   if (pattern.id.startsWith("phrase:")) return Number(pattern.id.split(":").at(-1)) || 1;
   const explicitBars = "meter" in pattern && typeof pattern.meter === "string" ? pattern.meter.match(/^(\d+)\s+bars?\b/i) : null;
   return explicitBars ? Math.max(1, Number(explicitBars[1])) : 1;

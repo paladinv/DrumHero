@@ -45,8 +45,7 @@ test("self-rated round pauses for each rating and reaches a recap", async ({ pag
 test("sticking practice, voice layers, notation, and review reminders are available", async ({ page }) => {
   await page.getByLabel("Choose a sticking exercise").selectOption("rudiment-five-stroke-roll");
   await expect(page.getByText(/Sticking: R R L L R L L R R L/)).toBeVisible();
-  await page.getByLabel("Show drum staff notation").check();
-  await expect(page.getByRole("group", { name: /Five-stroke roll drum staff notation/ })).toBeVisible();
+  await expect(page.getByRole("group", { name: /Drum staff notation for Five-stroke roll/ })).toBeVisible();
 
   await page.locator(".trainer-setup > label > select").first().selectOption("first-beat");
   const advanced = page.locator("#trainer-advanced");
@@ -116,7 +115,8 @@ test("saves a custom cue sequence and builds a scored song form", async ({ page 
   await expect(page.getByRole("status").filter({ hasText: "Saved “Verse and chorus cues”" })).toBeVisible();
   await page.reload();
   const advancedOptions = page.locator(".trainer-advanced");
-  if (!await advancedOptions.evaluate(element => (element as HTMLDetailsElement).open)) await advancedOptions.locator("summary").click();
+  if (!await advancedOptions.evaluate(element => (element as HTMLDetailsElement).open)) { const moreControls = page.getByRole("button", { name: /More practice controls/ }); await moreControls.focus(); await page.keyboard.press("Enter"); }
+  await expect(page.getByLabel("Call for")).toBeVisible();
   await page.getByLabel("Call for").selectOption("custom");
   await page.getByLabel("Saved sequences").selectOption({ label: "Verse and chorus cues" });
   await expect(page.getByLabel("Sequence name")).toHaveValue("Verse and chorus cues");
@@ -150,7 +150,7 @@ test("scores a Trainer round with synchronized backing and identifies it in the 
 test("connected MIDI note scores a mapped drum voice", async ({ page }) => {
   await page.addInitScript(() => {
     const input = { id: "test-kit", name: "Test drum kit", onmidimessage: null as null | ((event: { data: Uint8Array }) => void) };
-    Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => ({ inputs: new Map([[input.id, input]]), onstatechange: null }) });
+    Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => ({ inputs: new Map([[input.id, input]]), outputs: new Map(), onstatechange: null }) });
     Object.defineProperty(window, "testMidiHit", { value: (note: number) => input.onmidimessage?.({ data: new Uint8Array([0x99, note, 100]) }) });
   });
   await page.reload();
@@ -162,5 +162,5 @@ test("connected MIDI note scores a mapped drum voice", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => JSON.parse(window.render_game_to_text?.() ?? "{}").mode)).toBe("count-in");
   await page.evaluate(() => { const state = JSON.parse(window.render_game_to_text?.() ?? "{}"); window.advanceTime?.(Math.max(0, state.nextTargetInMs ?? 0) + 20); (window as Window & { testMidiHit?: (note: number) => void }).testMidiHit?.(38); });
   await expect(page.locator(".trainer-last-hit")).toContainText(/snare/i);
-  await expect(page.getByText(/MIDI note 38 → snare/)).toBeVisible();
+  await expect(page.getByText(/MIDI note 38.*→ snare/)).toBeVisible();
 });

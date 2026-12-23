@@ -588,6 +588,14 @@ private enum TrainerSkillFocus: String, CaseIterable, Identifiable {
     }
 }
 
+private struct TrainerSettingsToolbar: ToolbarContent {
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            LanguageSettingsButton()
+        }
+    }
+}
+
 struct TrainerView: View {
     let content: MobileContentDocument
     var initialPatternId: String? = nil
@@ -941,11 +949,7 @@ struct TrainerView: View {
                 if initialAdaptation == "single-voice" { adaptation = "One voice / reduced reach" }
             }
             .onChange(of: inputMode) { _, selected in if selected != "Microphone" { microphoneInput.stop() } }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    LanguageSettingsButton()
-                }
-            }
+            .toolbar { TrainerSettingsToolbar() }
             .confirmationDialog("How did that repetition feel?", isPresented: $pendingRating, titleVisibility: .visible) {
                 ForEach(TrainerRating.allCases) { rating in Button(rating.title) { record(rating) } }
             }

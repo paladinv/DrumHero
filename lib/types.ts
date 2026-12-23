@@ -13,8 +13,9 @@ export function trainerVoiceToKitInstrument(voice: TrainerVoice): Instrument {
 export type SongInstrument = TrainerVoice | "custom1" | "custom2" | "custom3" | "custom4" | "custom5" | "custom6" | "custom7" | "custom8";
 export const SONG_INSTRUMENTS: SongInstrument[] = [...TRAINER_VOICES, "custom1", "custom2", "custom3", "custom4", "custom5", "custom6", "custom7", "custom8"];
 export type SongHitArticulation = "normal" | "flam" | "drag" | "buzz" | "roll" | "choke" | "foot-splash";
+export type SongHitCondition = "always" | "first-repeat" | "last-repeat" | "odd-repeats" | "even-repeats" | "every-2" | "every-3" | "every-4";
 export type MidiArticulation = "closed-hat" | "open-hat" | "pedal-hat" | "foot-splash" | "ride" | "crash" | "rimshot" | "side-stick";
-export type SongPartHit = Omit<PatternHit, "instrument" | "articulation" | "tuplet" | "grace"> & { instrument: SongInstrument; velocity?: number; ghost?: boolean; articulation?: SongHitArticulation; sticking?: "R" | "L"; timingOffsetMs?: number };
+export type SongPartHit = Omit<PatternHit, "instrument" | "articulation" | "tuplet" | "grace"> & { instrument: SongInstrument; velocity?: number; ghost?: boolean; articulation?: SongHitArticulation; sticking?: "R" | "L"; timingOffsetMs?: number; probability?: number; condition?: SongHitCondition; ratchet?: 2 | 3 | 4 };
 
 export type PatternHit = {
   step: number;
@@ -34,7 +35,7 @@ export type PatternHit = {
   /** MIDI kit articulation required for this hit when articulation scoring is enabled. */
   midiArticulationTarget?: MidiArticulation;
   /** Grid used by this event when a sight-reading phrase mixes rhythmic subdivisions. */
-  sightSubdivision?: 4 | 8 | 12 | 16;
+  sightSubdivision?: 4 | 8 | 12 | 16 | 20 | 28;
 };
 
 export type PracticePattern = {
@@ -48,12 +49,16 @@ export type PracticePattern = {
   defaultBpm: number;
   tempoRange: [number, number];
   hits: PatternHit[];
+  /** Per-measure meter and tempo retained from score imports and tempo-map drills. */
+  trainerMeasures?: TrainerMeasureMap[];
   /** Section ranges that should be scored and summarized as fills. */
   trainerFillStepRanges?: Array<[number, number]>;
   /** Score-derived tuplet ratio and visual grouping for notation-first display. */
   tupletLabel?: string;
   tupletGroupSteps?: number;
 };
+
+export type TrainerMeasureMap = { startStep: number; stepCount: number; meter: string; bpm: number };
 
 export type Lesson = {
   id: string;

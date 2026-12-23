@@ -29,7 +29,7 @@ const PORTABLE_BAR_SETLISTS_KEY = "drum-hero:portable-bar-setlists:v1";
 function portableEarTrainingPacks(profileId: string) {
   const passthrough = (() => { try { const value: unknown = JSON.parse(window.localStorage.getItem(learnerStorageKey(PORTABLE_EAR_PACKS_KEY, profileId)) ?? "[]"); return parsePortableEarTrainingPacks(value) ?? []; } catch { return []; } })();
   const webPacks = parseEarChallengePacks(window.localStorage.getItem(learnerStorageKey(EAR_CHALLENGE_PACKS_KEY, profileId)))
-    .filter(pack => pack.items.length >= 2)
+    .filter(pack => pack.items.length >= 1)
     .slice(-100)
     .map(pack => ({
       id: pack.id,
@@ -50,6 +50,9 @@ function portableEarTrainingPacks(profileId: string) {
         style: item.style,
         complexity: item.complexity,
         ...(item.grouping ? { grouping: item.grouping } : {}),
+        ...(item.tradition ? { tradition: item.tradition } : {}),
+        ...(item.traditionNote ? { traditionNote: item.traditionNote } : {}),
+        ...(item.traditionSource ? { traditionSource: item.traditionSource } : {}),
       })),
     }));
   const merged = new Map<string, (typeof webPacks)[number] | (typeof passthrough)[number]>();
@@ -108,6 +111,9 @@ function webPackFromPortable(pack: NonNullable<PortableProgressTransfer["earTrai
       style: ["free", "rock", "funk", "clave"].includes(item.style ?? "") ? item.style : "free",
       complexity: [1, 2, 3].includes(item.complexity ?? 0) ? item.complexity : 2,
       ...(item.grouping ? { grouping: item.grouping } : {}),
+      ...(item.tradition ? { tradition: item.tradition } : {}),
+      ...(item.traditionNote ? { traditionNote: item.traditionNote } : {}),
+      ...(item.traditionSource ? { traditionSource: item.traditionSource } : {}),
       pattern: {
         id: item.id,
         name: item.name,

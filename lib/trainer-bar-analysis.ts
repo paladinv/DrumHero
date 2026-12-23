@@ -76,6 +76,7 @@ export function summarizeTrainerBars(hits: RatedHit[], pattern: PracticePattern)
 }
 
 function getPatternBarCount(pattern: PracticePattern) {
+  if (pattern.trainerMeasures?.length) return pattern.trainerMeasures.length;
   if (pattern.id.startsWith("phrase:")) return Number(pattern.id.split(":").at(-1)) || 1;
   const meter = "meter" in pattern && typeof pattern.meter === "string" ? pattern.meter : "";
   return Math.max(1, Number(meter.match(/^(\d+)\s+bars?\b/i)?.[1] ?? 1));

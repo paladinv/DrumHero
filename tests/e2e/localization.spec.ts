@@ -37,6 +37,8 @@ test("localizes dashboard tool cards from the selected catalog", async ({ browse
   await page.goto("/");
   const learnShortcut = page.locator('a.dashboard-shortcut[href="/learn"]');
   await expect(learnShortcut).toContainText("Ruta de aprendizaje");
+  const menu = page.locator(".menu-button");
+  if (await menu.isVisible() && await menu.getAttribute("aria-expanded") !== "true") await menu.click();
   const practiceGroup = page.locator(".site-nav-entry").filter({ has: page.locator('.site-nav-link[href="/practice"]') });
   await practiceGroup.locator("summary").click();
   await expect(page.getByRole("link", { name: "Entrenador", exact: true })).toBeVisible();

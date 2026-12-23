@@ -30,6 +30,9 @@ export type PortableLearningPattern = {
   style?: string;
   complexity?: number;
   grouping?: number[];
+  tradition?: string;
+  traditionNote?: string;
+  traditionSource?: string;
 };
 export type PortableEarTrainingPack = { id: string; name: string; createdAt?: string; items: PortableLearningPattern[] };
 export type PortableBarSetlist = {
@@ -197,14 +200,17 @@ function isPortableEarTrainingPacks(value: unknown[]): value is PortableEarTrain
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
     const pack = raw as Partial<PortableEarTrainingPack>;
     if (typeof pack.id !== "string" || !pack.id || pack.id.length > 120 || ids.has(pack.id) || typeof pack.name !== "string" || !pack.name.trim() || pack.name.length > 80 ||
-        (pack.createdAt !== undefined && !isDate(pack.createdAt)) || !Array.isArray(pack.items) || pack.items.length < 2 || pack.items.length > 12) return false;
+        (pack.createdAt !== undefined && !isDate(pack.createdAt)) || !Array.isArray(pack.items) || pack.items.length < 1 || pack.items.length > 12) return false;
     ids.add(pack.id);
     const patternIds = new Set<string>();
     return pack.items.every((item) => {
       if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id || item.id.length > 160 || patternIds.has(item.id) ||
-          typeof item.name !== "string" || !item.name.trim() || item.name.length > 120 || !Number.isFinite(item.beats) || item.beats < 0.5 || item.beats > 32 || item.beats * 2 % 1 !== 0 ||
+          typeof item.name !== "string" || !item.name.trim() || item.name.length > 120 || !Number.isFinite(item.beats) || item.beats < 0.5 || item.beats > 64 || item.beats * 2 % 1 !== 0 ||
           !Number.isInteger(item.subdivision) || item.subdivision < 4 || item.subdivision > 240 || item.subdivision % 4 !== 0 || item.beats * item.subdivision / 4 % 1 !== 0 ||
           !Number.isInteger(item.defaultBpm) || item.defaultBpm < 40 || item.defaultBpm > 200 || typeof item.meter !== "string" || !item.meter || item.meter.length > 12 || !Array.isArray(item.hits) || item.hits.length > 2048 ||
+          (item.tradition !== undefined && (typeof item.tradition !== "string" || item.tradition.length > 100)) ||
+          (item.traditionNote !== undefined && (typeof item.traditionNote !== "string" || item.traditionNote.length > 400)) ||
+          (item.traditionSource !== undefined && (typeof item.traditionSource !== "string" || item.traditionSource.length > 320 || !/^https?:\/\//i.test(item.traditionSource))) ||
           item.hits.some(hit => !hit || !Number.isInteger(hit.step) || hit.step < 0 || hit.step >= item.beats * item.subdivision / 4 || !PORTABLE_DRUM_VOICES.has(hit.instrument) || (hit.accent !== undefined && typeof hit.accent !== "boolean"))) return false;
       patternIds.add(item.id);
       return true;

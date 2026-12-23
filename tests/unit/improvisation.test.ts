@@ -209,10 +209,10 @@ describe('extended improvisation tools', () => {
     const missing = summarizeImprovisation({ ...config, prompt: 'backbeat' }, [], 'keyboard')[0];
     expect(phraseAdvice(config, missing, 'keyboard')).toContain('short idea');
   });
-  it('provides four progressive learning steps with usable example settings', () => {
-    expect(IMPROVISATION_PATH).toHaveLength(4);
-    expect([0, 1, 2, 3].map(index => learningStepSettings(index).prompt)).toEqual(['free', 'space', 'motif', 'resolution']);
-    for (let index = 0; index < 4; index++) expect(demonstrationPhrase(learningStepSettings(index)).length).toBeGreaterThan(0);
+  it('provides progressive learning steps with usable example settings', () => {
+    expect(IMPROVISATION_PATH.length).toBeGreaterThanOrEqual(4);
+    expect(Array.from({ length: IMPROVISATION_PATH.length }, (_, index) => learningStepSettings(index).prompt)).toEqual(['free', 'space', 'motif', 'free', 'free', 'resolution']);
+    for (let index = 0; index < IMPROVISATION_PATH.length; index++) expect(demonstrationPhrase(learningStepSettings(index)).length).toBeGreaterThan(0);
   });
   it('migrates original settings without adding automatic replay persistence', () => {
     const original = summary();

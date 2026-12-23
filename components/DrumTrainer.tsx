@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { createDrumAudio, DEFAULT_DRUM_EFFECTS, DEFAULT_TRAINER_VOICE_LEVELS, trainerKitMix as makeTrainerKitMix, trainerVoiceTakeCount, type DrumAudio, type DrumEffectsSettings, type TrainerClickSound, type TrainerKitPresetId, type TrainerVoiceLevels, type TrainerVoiceSoundOverrides } from "@/lib/audio";
 import { patterns } from "@/lib/curriculum";
@@ -8,7 +8,7 @@ import { rudimentWithLeadHand, TRAINER_RUDIMENTS } from "@/lib/trainer-rudiments
 import { allSongs, readActiveSongLibrary, readSongLibrary, recordSongScore, songPartPattern, writeSongLibrary, type Setlist } from "@/lib/song-library";
 import { stepDurationMs } from "@/lib/scoring";
 import { classifyDrumAudio, classifyDrumFeatures, createDrumOnsetState, drumSpectrumFeatures, estimateAudioVelocity, isFreshDrumOnset, rankDrumFeatureMatches } from "@/lib/trainer-audio";
-import { TRAINER_PREFERENCES_KEY, retainTrainerRoundHistory, trainerStorageKey, expectedRoundHits, getTrainerDeviceProfile, midiNoteFromMessage, midiVelocityFromMessage, normalizeMidiPadVelocity, parseTrainerState, roundDurationMs, scoreTrainerHit, summarizeTrainerRound, type TrainerDeviceProfile, type TrainerFeel, type TrainerLimbFocus, type TrainerMode, type TrainerRating, type TrainerRound, type TrainerSource } from "@/lib/trainer";
+import { TRAINER_PREFERENCES_KEY, retainTrainerRoundHistory, trainerStorageKey, expectedRoundHits, getTrainerDeviceProfile, midiNoteFromMessage, midiVelocityFromMessage, normalizeMidiPadVelocity, parseTrainerState, roundDurationMs, trainerMeasuresForPattern, trainerPatternForTempoMap, trainerPatternWithTempoRamp, trainerHistoryNotationFeedback, trainerStepAtElapsedMs, trainerStepStartMs, scoreTrainerHit, summarizeTrainerRound, type TrainerDeviceProfile, type TrainerFeel, type TrainerLimbFocus, type TrainerMode, type TrainerRating, type TrainerRound, type TrainerSource } from "@/lib/trainer";
 import { CUSTOM_GROOVES_EVENT, readCustomGrooves, writeCustomGrooves } from "@/lib/custom-grooves";
 import { canUseFillPractice, compatibleFillPatterns, createGrooveFillTransition } from "@/lib/fill-practice";
 import { createTrainerLoopPattern, createTrainerSetupTransfer, parseSavedTrainerRoutine, parseTrainerSetupTransfer, TRAINER_PRACTICE_PATHS, type TrainerRoutine, type TrainerRoutineStep, type TrainerSetupTransfer } from "@/lib/trainer-enhancements";
@@ -62,6 +62,7 @@ import { TrainerEditorialQueue } from './TrainerEditorialQueue';
 import { TrainerPilotReview } from './TrainerPilotReview';
 import { TrainerMidiPatternTools } from './TrainerMidiPatternTools';
 import { TrainerPerformanceMidiExport } from './TrainerPerformanceMidiExport';
+import { TRAINER_MIDI_NOTES } from "@/lib/trainer-midi";
 import { TrainerPathGuide } from './TrainerPathGuide';
 import { controlledGrooveVariations, getWeakSpotTempoPlan, timingZoneForHit } from '@/lib/trainer-next';
 import { applyDynamicsTargets, summarizeDynamics, type TrainerDynamicsExercise } from '@/lib/trainer-dynamics';
@@ -100,6 +101,8 @@ const CALIBRATION_BEATS = 8;
 const CUSTOM_TRAINER_ROUTINE_KEY = "drum-hero:trainer-routine:v1";
 const TRAINER_QUICK_START_KEY = "drum-hero:trainer-quick-start-dismissed:v1";
 const trainerRudimentIds = new Set(TRAINER_RUDIMENTS.map((item) => item.id));
+const subscribeHapticsAvailability = () => () => {};
+const getHapticsAvailability = () => typeof navigator !== "undefined" && typeof navigator.vibrate === "function";
 function midiHandForMessage(data: Uint8Array, note: number, profile: TrainerDeviceProfile): "R" | "L" | undefined {
   const noteHand = profile.midiHands?.[note];
   if (noteHand) return noteHand;
@@ -189,6 +192,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const [backingStyle, setBackingStyle] = useState<TrainerBackingStyle>("rock");
   const [trainerPreferencesLoaded, setTrainerPreferencesLoaded] = useState(false);
   const [hapticCues, setHapticCues] = useState(false);
+  const hapticsAvailable = useSyncExternalStore(subscribeHapticsAvailability, getHapticsAvailability, () => false);
   const [guideHeadphonesConfirmed, setGuideHeadphonesConfirmed] = useState(false);
   const [preflightRequested, setPreflightRequested] = useState(false);
   const [preflightSignalSeen, setPreflightSignalSeen] = useState(false);
@@ -338,6 +342,8 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const [countIn, setCountIn] = useState(4);
   const [countInBeats, setCountInBeats] = useState(4);
   const [tempoBuild, setTempoBuild] = useState(false);
+  const [tempoRampEnabled, setTempoRampEnabled] = useState(false);
+  const [tempoRampTargetBpm, setTempoRampTargetBpm] = useState(100);
   const [tempoLadder, setTempoLadder] = useState(false);
   const [tempoLadderStep, setTempoLadderStep] = useState<2 | 5 | 10>(5);
   const [tempoLadderTarget, setTempoLadderTarget] = useState<70 | 80 | 90 | 95>(90);
@@ -377,6 +383,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const [lastMidiVelocity, setLastMidiVelocity] = useState<number | null>(null);
   const [round, setRound] = useState<TrainerRound | null>(null);
   const [notationReviewPass, setNotationReviewPass] = useState(1);
+  const [showHistoryHeatmap, setShowHistoryHeatmap] = useState(false);
   const [transferSourcePatternId, setTransferSourcePatternId] = useState<string | null>(null);
   const [saved, setSaved] = useState(() => parseTrainerState(null));
   const [hydrated, setHydrated] = useState(false);
@@ -402,6 +409,8 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const [deviceId, setDeviceId] = useState("");
   const [audioDevices, setAudioDevices] = useState<Array<{ id: string; label: string }>>([]);
   const [midiInputs, setMidiInputs] = useState<Array<{ id: string; name: string }>>([]);
+  const [midiOutputs, setMidiOutputs] = useState<Array<{ id: string; name: string }>>([]);
+  const [midiOutputId, setMidiOutputId] = useState("");
   const [profileKey, setProfileKey] = useState("keyboard");
   const [latencyTaps, setLatencyTaps] = useState(0);
   const [latencyMessage, setLatencyMessage] = useState("");
@@ -442,7 +451,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const preflightRequestedRef = useRef(false);
   const guideLeakTestRef = useRef<{ peak: number } | null>(null);
   const guideLeakTimerRef = useRef<number | null>(null);
-  const midiRef = useRef<MIDIAccess | null>(null), streamRef = useRef<MediaStream | null>(null), contextRef = useRef<AudioContext | null>(null);
+  const midiRef = useRef<MIDIAccess | null>(null), midiOutputIdRef = useRef(""), scheduledMidiRef = useRef<Set<string>>(new Set()), streamRef = useRef<MediaStream | null>(null), contextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null), frameRef = useRef<number | null>(null), sourceRef = useRef(source);
   const recorderRef = useRef<MediaRecorder | null>(null), recordingStreamRef = useRef<MediaStream | null>(null);
   const ownsRecordingStreamRef = useRef(false), discardedRecordersRef = useRef(new WeakSet<MediaRecorder>());
@@ -547,6 +556,8 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
           if ([1, 2].includes(Number(prefs.cueLeadBeats))) setCueLeadBeats(Number(prefs.cueLeadBeats) as TrainerCueLead);
           if (typeof prefs.cueAdaptive === "boolean") setCueAdaptive(prefs.cueAdaptive);
           if (typeof prefs.tempoLadderAdaptive === "boolean") setTempoLadderAdaptive(prefs.tempoLadderAdaptive);
+          if (typeof prefs.tempoRampEnabled === "boolean") setTempoRampEnabled(prefs.tempoRampEnabled);
+          if (Number.isInteger(prefs.tempoRampTargetBpm) && Number(prefs.tempoRampTargetBpm) >= 40 && Number(prefs.tempoRampTargetBpm) <= 220) setTempoRampTargetBpm(Number(prefs.tempoRampTargetBpm));
           if (typeof prefs.hapticCues === "boolean") setHapticCues(prefs.hapticCues);
           if (Number.isFinite(prefs.trainerDrumLevel) && Number(prefs.trainerDrumLevel) >= 0 && Number(prefs.trainerDrumLevel) <= 100) setTrainerDrumLevel(Number(prefs.trainerDrumLevel));
           if (["studio", "alternate", "custom"].includes(String(prefs.trainerKit))) setTrainerKit(prefs.trainerKit as TrainerKitPresetId);
@@ -600,9 +611,9 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   }, [initialBpm, initialPatternId, progress.settings.preferredBpm, progressHydrated]);
   useEffect(() => {
     if (!trainerPreferencesLoaded) return;
-    try { localStorage.setItem(TRAINER_PREFERENCES_KEY, JSON.stringify({ bpm: requestedBpm, patternId, variationId, trainerMode, tempoLadderAdaptive, hapticCues, source, midiArticulationFocus, feel, swingRatio, pocketMs, clickMode, repetitions, countInBeats, limbFocus, voicePractice, voiceFocus, voiceLayerCount, loopEnabled, loopUnit, loopStartBeat, loopEndBeat, loopStartBar, loopEndBar, phraseBars, learningMode, advancedOptionsOpen, guideHeadphonesConfirmed, profileKey, dynamicsPractice, dynamicsExercise, cueMode, cueVoice, cueSequence, cueBeat, cueEveryBars, cueLeadBeats, cueAdaptive, planWarmupCooldown, planAutoAdvance, planRestSeconds, trainerDrumLevel, trainerKit, trainerVoiceLevels, trainerVoiceMix, trainerEffects, trainerClickLevel, clickSound, rudimentHandCheck, leadHand })); }
+    try { localStorage.setItem(TRAINER_PREFERENCES_KEY, JSON.stringify({ bpm: requestedBpm, patternId, variationId, trainerMode, tempoLadderAdaptive, tempoRampEnabled, tempoRampTargetBpm, hapticCues, source, midiArticulationFocus, feel, swingRatio, pocketMs, clickMode, repetitions, countInBeats, limbFocus, voicePractice, voiceFocus, voiceLayerCount, loopEnabled, loopUnit, loopStartBeat, loopEndBeat, loopStartBar, loopEndBar, phraseBars, learningMode, advancedOptionsOpen, guideHeadphonesConfirmed, profileKey, dynamicsPractice, dynamicsExercise, cueMode, cueVoice, cueSequence, cueBeat, cueEveryBars, cueLeadBeats, cueAdaptive, planWarmupCooldown, planAutoAdvance, planRestSeconds, trainerDrumLevel, trainerKit, trainerVoiceLevels, trainerVoiceMix, trainerEffects, trainerClickLevel, clickSound, rudimentHandCheck, leadHand })); }
     catch { /* Preferences remain available for this visit when storage is full. */ }
-  }, [advancedOptionsOpen, clickMode, clickSound, countInBeats, cueAdaptive, cueBeat, cueEveryBars, cueLeadBeats, cueMode, cueSequence, cueVoice, dynamicsExercise, dynamicsPractice, feel, guideHeadphonesConfirmed, hapticCues, leadHand, learningMode, limbFocus, loopEnabled, loopEndBar, loopEndBeat, loopStartBar, loopStartBeat, loopUnit, midiArticulationFocus, patternId, phraseBars, planAutoAdvance, planRestSeconds, planWarmupCooldown, pocketMs, profileKey, repetitions, requestedBpm, rudimentHandCheck, source, swingRatio, trainerClickLevel, trainerDrumLevel, trainerEffects, tempoLadderAdaptive, trainerKit, trainerVoiceLevels, trainerVoiceMix, trainerMode, trainerPreferencesLoaded, variationId, voiceFocus, voiceLayerCount, voicePractice]);
+  }, [advancedOptionsOpen, clickMode, clickSound, countInBeats, cueAdaptive, cueBeat, cueEveryBars, cueLeadBeats, cueMode, cueSequence, cueVoice, dynamicsExercise, dynamicsPractice, feel, guideHeadphonesConfirmed, hapticCues, leadHand, learningMode, limbFocus, loopEnabled, loopEndBar, loopEndBeat, loopStartBar, loopStartBeat, loopUnit, midiArticulationFocus, patternId, phraseBars, planAutoAdvance, planRestSeconds, planWarmupCooldown, pocketMs, profileKey, repetitions, requestedBpm, rudimentHandCheck, source, swingRatio, trainerClickLevel, trainerDrumLevel, trainerEffects, tempoLadderAdaptive, tempoRampEnabled, tempoRampTargetBpm, trainerKit, trainerVoiceLevels, trainerVoiceMix, trainerMode, trainerPreferencesLoaded, variationId, voiceFocus, voiceLayerCount, voicePractice]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try { setQuickStartDismissed(localStorage.getItem(TRAINER_QUICK_START_KEY) === "1"); }
@@ -671,11 +682,31 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     if (contextRef.current) void contextRef.current.close(); contextRef.current = null;
     setAudioLevel(0); setAudioPeak(0); setNoiseFloor(null);
   }, [setAudioCalibrationHits, setAudioDynamicsCalibrationHits, setAudioDynamicsKind, setAudioClipping, setPreflightRequested, setPreflightSignalSeen, setGuideLeakTestResult, setAudioMatches, setAudioConfidence, setMeasuringNoise, setAudioConnected, setAudioLevel, setAudioPeak, setNoiseFloor]);
+  const sendMidiNote = useCallback((note: number, velocity: number, at: number, durationMs = 90) => {
+    const output = midiRef.current?.outputs.get(midiOutputIdRef.current);
+    if (!output) return;
+    const start = Math.max(performance.now(), at);
+    try {
+      output.send([0x99, Math.max(0, Math.min(127, note)), Math.max(1, Math.min(127, Math.round(velocity)))], start);
+      output.send([0x89, Math.max(0, Math.min(127, note)), 0], start + durationMs);
+    } catch { setDeviceMessage("The selected MIDI output is no longer available. Reconnect the device."); }
+  }, []);
+  const silenceMidiOutput = useCallback(() => {
+    midiRef.current?.outputs.forEach(output => {
+      try {
+        const clear = (output as MIDIOutput & { clear?: () => Promise<void> }).clear;
+        void clear?.call(output);
+        output.send([0xb9, 123, 0]);
+      } catch { /* disconnected output */ }
+    });
+    scheduledMidiRef.current.clear();
+  }, []);
   const disconnectMidi = useCallback(() => {
+    silenceMidiOutput();
     midiRef.current?.inputs.forEach((input) => { input.onmidimessage = null; });
     if (midiRef.current) midiRef.current.onstatechange = null;
-    midiRef.current = null; setMidiInputs([]); setLastMidiNote(null); setLastVelocity(null);
-  }, []);
+    midiRef.current = null; midiOutputIdRef.current = ""; setMidiInputs([]); setMidiOutputs([]); setMidiOutputId(""); setLastMidiNote(null); setLastVelocity(null);
+  }, [silenceMidiOutput]);
   const stopPerformanceRecording = useCallback((discard = false) => {
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== "inactive") {
@@ -702,8 +733,10 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     previewTimersRef.current.forEach(clearTimeout); previewTimersRef.current = [];
     guideRef.current = []; guidePlayedRef.current.clear();
     scheduledClickRef.current.clear();
+    scheduledMidiRef.current.clear();
     scheduledBackingRef.current.clear();
     silenceBacking();
+    silenceMidiOutput();
     vibrateTrainer(0);
     audioRef.current?.silence();
     if (recorderRef.current && recorderRef.current.state !== "inactive") stopPerformanceRecording(true);
@@ -713,7 +746,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     activeRoundPatternRef.current = null;
     activeCueResultRef.current = null;
     setActiveCueResult(null);
-  }, [silenceBacking, stopPerformanceRecording]);
+  }, [silenceBacking, silenceMidiOutput, stopPerformanceRecording]);
   useEffect(() => {
     const stopForProfileChange = () => { reset(); stopAudioInput(); setPracticePlan(null); setActiveSetlistId(""); };
     window.addEventListener("drum-hero:learner-profile-change", stopForProfileChange);
@@ -733,6 +766,8 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       if (placementPattern) { result.patternId = placementPattern.id; result.patternName = placementPattern.name; }
     }
     if (timedRoundRef.current) result.durationSeconds = timedRoundRef.current;
+    const measuresUsed = trainerMeasuresForPattern(roundPattern, bpm);
+    if (measuresUsed.length) result.tempoMap = measuresUsed.map(measure => measure.bpm);
     if (transferSourcePatternId) result.transferFromPatternId = transferSourcePatternId;
     if (trainerMode === "scored" && playAlongEnabled) result.backingChallenge = backingStyle;
     if (rudimentHandCheckActive) result.rudimentHandCheck = true;
@@ -802,6 +837,8 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   }, [activeProfile.latencyCalibrated, activeProfile.latencyMs, activeVariationId, activeVoiceFocus, adaptiveMode, audioClipping, uncertainHits, availablePatterns, backingStyle, playAlongEnabled, bpm, cueAdaptive, cueEveryBars, cueMode, feel, swingRatio, pocketMs, learningMode, hasFocusedTimingDrill, limbFocus, pattern, planAutoAdvance, planRestSeconds, practicePlan, pathAccuracyTarget, pathTimingTarget, profileId, recordTrainerRound, rudimentHandCheckActive, setBpm, stopPerformanceRecording, tempoBuild, tempoLadder, tempoLadderAdaptive, tempoLadderFailure, tempoLadderStep, tempoLadderTarget, timingDrillFocus, trainerMode, transferSourcePatternId, voiceLayerCount, voicePractice]);
   const tick = useCallback((now = performance.now()) => {
     if (phaseRef.current !== "count-in" && phaseRef.current !== "running" && phaseRef.current !== "calibrating") return;
+    const activePattern = activeRoundPatternRef.current ?? pattern;
+    const activeDuration = roundDurationMs(activePattern, bpm);
     const beatMs = 60000 / bpm;
     if (now < startAtRef.current) {
       const remaining = Math.max(1, Math.ceil((startAtRef.current - now) / beatMs));
@@ -835,20 +872,25 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     if (phaseRef.current === "count-in") setPhase("running");
     const elapsed = now - startAtRef.current;
     if (timedRoundRef.current) setTimedRemaining(Math.max(0, Math.ceil(timedRoundRef.current - elapsed / 1000)));
-    const index = trainerMode === "self" ? repetitionRef.current : Math.min(repetitionsRef.current - 1, Math.floor(elapsed / duration));
+    const index = trainerMode === "self" ? repetitionRef.current : Math.min(repetitionsRef.current - 1, Math.floor(elapsed / activeDuration));
     if (index !== repetitionRef.current) { repetitionRef.current = index; setRepetition(index); }
-    const nextStep = Math.floor((elapsed % duration) / stepDurationMs(bpm, pattern.subdivision));
+    const nextStep = trainerStepAtElapsedMs(activePattern, bpm, elapsed % activeDuration);
     if (nextStep !== lastStepRef.current) {
       lastStepRef.current = nextStep; setStep(nextStep);
-      const stepMs = stepDurationMs(bpm, pattern.subdivision);
-      const beatBoundary = nextStep % (pattern.subdivision / 4) === 0;
-      if (beatBoundary && hapticCues && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") vibrateTrainer(nextStep === 0 ? 35 : 16);
+      const measure = trainerMeasuresForPattern(activePattern, bpm).find(item => nextStep >= item.startStep && nextStep < item.startStep + item.stepCount);
+      const measureBpm = measure?.bpm ?? bpm;
+      const stepMs = stepDurationMs(measureBpm, activePattern.subdivision);
+      const signature = measure?.meter.match(/(\d+)\s*\/\s*(\d+)/);
+      const numerator = Number(signature?.[1] ?? 4), denominator = Number(signature?.[2] ?? 4);
+      const pulseSteps = denominator === 8 && numerator % 3 === 0 ? activePattern.subdivision * 3 / 8 : activePattern.subdivision / denominator;
+      const beatBoundary = !measure || (nextStep - measure.startStep) % pulseSteps === 0;
+      if (beatBoundary && hapticCues && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") vibrateTrainer(measure?.startStep === nextStep ? 35 : 16);
       const speakGrid = spokenCount === "subdivisions" && stepMs >= 230;
       const speakBeats = spokenCount === "beats" || (spokenCount === "subdivisions" && stepMs < 230);
       const hasSpeech = typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
       const voice = hasSpeech ? compatibleSpeechVoice(locale, window.speechSynthesis.getVoices()) : undefined;
       if (hasSpeech && voice && !window.speechSynthesis.speaking && !window.speechSynthesis.pending && (speakGrid || (speakBeats && beatBoundary))) {
-        const token = getSpokenCount(pattern, nextStep, speakBeats, locale);
+        const token = getSpokenCount(activePattern, nextStep, speakBeats, locale);
         if (token) {
           const utterance = new SpeechSynthesisUtterance(token);
           utterance.lang = voice.lang;
@@ -861,51 +903,60 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     if (trainerMode === "scored") expectedRef.current.forEach((target) => {
       if (!target.matched && now - target.at > 100) { target.matched = true; hitsRef.current.push({ instrument: target.instrument, rating: "miss", offsetMs: null, accentTarget: Boolean(target.accent), velocityTarget: target.velocityTarget, articulation: target.articulation, midiArticulationTarget: target.midiArticulationTarget, step: target.step, repetition: target.repetition }); setHits([...hitsRef.current]); }
     });
-    if (trainerMode === "self" && elapsed >= (repetitionRef.current + 1) * duration) { pauseAtRef.current = now; setPhase("rating"); setStep(pattern.beats * (pattern.subdivision / 4) - 1); }
-    if (trainerMode === "scored" && elapsed >= (timedRoundRef.current ? timedRoundRef.current * 1000 : repetitionsRef.current * duration) + 125) finish();
-  }, [bpm, duration, finish, hapticCues, locale, pattern, spokenCount, trainerMode, updateProfile]);
+    if (trainerMode === "self" && elapsed >= (repetitionRef.current + 1) * activeDuration) { pauseAtRef.current = now; setPhase("rating"); setStep(activePattern.beats * (activePattern.subdivision / 4) - 1); }
+    if (trainerMode === "scored" && elapsed >= (timedRoundRef.current ? timedRoundRef.current * 1000 : repetitionsRef.current * activeDuration) + 125) finish();
+  }, [bpm, finish, hapticCues, locale, pattern, spokenCount, trainerMode, updateProfile]);
   useEffect(() => { if (phase !== "count-in" && phase !== "running" && phase !== "calibrating") return; const id = window.setInterval(() => tick(), 20); return () => clearInterval(id); }, [phase, tick]);
   const scheduleAudioWindow = useCallback((now = performance.now()) => {
     if (!["count-in", "running", "calibrating"].includes(phaseRef.current)) return;
     const end = now + 120;
-    const backingPattern = activeRoundPatternRef.current ?? pattern;
-    if (trainerMode === "scored" && playAlongEnabled && backingContextRef.current?.state === "running") scheduleTrainerBackingWindow(backingContextRef.current, backingPattern, backingStyle, bpm, startAtRef.current, now, 120, scheduledBackingRef.current, activeBackingNodesRef.current);
-    if ((!progress.settings.sound && phaseRef.current !== "calibrating") || !audioRef.current) return;
-    const audio = audioRef.current;
-    const beatMs = 60000 / bpm;
+    const activePattern = activeRoundPatternRef.current ?? pattern;
+    const activeDuration = roundDurationMs(activePattern, bpm);
+    const measures = trainerMeasuresForPattern(activePattern, bpm);
+    const audio = (progress.settings.sound || phaseRef.current === "calibrating") ? audioRef.current : null;
+    const midiReady = Boolean(midiOutputIdRef.current && midiRef.current?.outputs.has(midiOutputIdRef.current));
+    if (trainerMode === "scored" && playAlongEnabled && backingContextRef.current?.state === "running") scheduleTrainerBackingWindow(backingContextRef.current, activePattern, backingStyle, bpm, startAtRef.current, now, 120, scheduledBackingRef.current, activeBackingNodesRef.current);
     const scheduleClickOnce = (key: string, at: number, accent: boolean) => {
-      if (at < now - 80 || at > end || scheduledClickRef.current.has(key)) return;
-      scheduledClickRef.current.add(key);
-      audio.scheduleClick(at, accent);
+      if (at < now - 80 || at > end) return;
+      if (audio && !scheduledClickRef.current.has(key)) {
+        scheduledClickRef.current.add(key);
+        audio.scheduleClick(at, accent);
+      }
+      if (midiReady && !scheduledMidiRef.current.has(key)) {
+        scheduledMidiRef.current.add(key);
+        sendMidiNote(accent ? 76 : 77, accent ? 98 : 70, at, 75);
+      }
     };
+    const beatMs = 60000 / bpm;
     if (phaseRef.current === "count-in" || phaseRef.current === "calibrating") {
       const countStart = startAtRef.current - countInBeatsRef.current * beatMs;
-      for (let beat = 0; beat < countInBeatsRef.current; beat += 1) scheduleClickOnce(`count-in:${beat}`, countStart + beat * beatMs, beat === 0);
+      for (let beat = 0; beat < countInBeatsRef.current; beat += 1) scheduleClickOnce("count-in:" + beat, countStart + beat * beatMs, beat === 0);
     }
     if (phaseRef.current === "calibrating") {
-      for (let beat = 0; beat < CALIBRATION_BEATS; beat += 1) scheduleClickOnce(`calibration:${beat}`, startAtRef.current + beat * beatMs, beat === 0);
+      for (let beat = 0; beat < CALIBRATION_BEATS; beat += 1) scheduleClickOnce("calibration:" + beat, startAtRef.current + beat * beatMs, beat === 0);
       return;
     }
     guideRef.current.forEach((target, targetIndex) => {
       const stage = learningStage(learningMode, target.repetition, repetitionsRef.current);
       if ((trainerMode === "self" || stage === "Listen" || stage === "Copy") && !guidePlayedRef.current.has(targetIndex) && target.at >= now - 80 && target.at <= end) {
         guidePlayedRef.current.add(targetIndex);
-        audio.scheduleHit(target.instrument, target.at, target.accent);
+        audio?.scheduleHit(target.instrument, target.at, target.accent);
+        if (midiReady) sendMidiNote(TRAINER_MIDI_NOTES[target.instrument], target.accent ? 112 : 86, target.at);
       }
     });
     if (phaseRef.current !== "running" && phaseRef.current !== "count-in") return;
-    const firstRepetition = Math.max(0, Math.floor((now - startAtRef.current) / duration));
-    const lastRepetition = Math.min(repetitionsRef.current - 1, Math.ceil((end - startAtRef.current) / duration));
-    const stepMs = stepDurationMs(bpm, pattern.subdivision);
-    const totalSteps = Math.round(pattern.beats * pattern.subdivision / 4);
+    const firstRepetition = Math.max(0, Math.floor((now - startAtRef.current) / activeDuration));
+    const lastRepetition = Math.min(repetitionsRef.current - 1, Math.ceil((end - startAtRef.current) / activeDuration));
+    const totalSteps = Math.round(activePattern.beats * activePattern.subdivision / 4);
     for (let repetitionIndex = firstRepetition; repetitionIndex <= lastRepetition; repetitionIndex += 1) {
       for (let nextStep = 0; nextStep < totalSteps; nextStep += 1) {
-        if (!shouldPlayTrainerClick(pattern, nextStep, clickMode, repetitionIndex, getPatternBarCount(pattern))) continue;
-        const at = startAtRef.current + repetitionIndex * duration + nextStep * stepMs;
-        scheduleClickOnce(`grid:${repetitionIndex}:${nextStep}`, at, nextStep === 0);
+        if (!shouldPlayTrainerClick(activePattern, nextStep, clickMode, repetitionIndex, getPatternBarCount(activePattern), measures)) continue;
+        const at = startAtRef.current + repetitionIndex * activeDuration + trainerStepStartMs(activePattern, bpm, nextStep);
+        const barStart = measures.some(measure => measure.startStep === nextStep);
+        scheduleClickOnce("grid:" + repetitionIndex + ":" + nextStep, at, barStart);
       }
     }
-  }, [backingStyle, bpm, clickMode, duration, learningMode, pattern, playAlongEnabled, progress.settings.sound, trainerMode]);
+  }, [backingStyle, bpm, clickMode, learningMode, pattern, playAlongEnabled, progress.settings.sound, sendMidiNote, trainerMode]);
   useEffect(() => {
     if (phase !== "count-in" && phase !== "running" && phase !== "calibrating") return;
     const id = window.setInterval(() => scheduleAudioWindow(), 20);
@@ -965,12 +1016,20 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   };
   const start = async (skipReset = false, scheduledFirstBeatEpoch?: number) => {
     const roundCueSeed = cueMode === "random" ? Math.floor(Math.random() * 0x7ffffffe) + 1 : cueSeed;
-    const plannedDuration = roundDurationMs(dynamicsPattern, bpm);
+    const applyRoundTempoRamp = tempoRampEnabled && getPatternBarCount(dynamicsPattern) > 1;
+    const rampEndBpm = Math.max(dynamicsPattern.tempoRange[0], Math.min(dynamicsPattern.tempoRange[1], tempoRampTargetBpm));
+    const rampPattern = (score: PracticePattern) => applyRoundTempoRamp ? trainerPatternWithTempoRamp(score, bpm, rampEndBpm) : score;
+    const plannedDuration = roundDurationMs(rampPattern(dynamicsPattern), bpm);
     const plannedRepetitions = rehearsalSeconds ? Math.ceil(rehearsalSeconds * 1000 / plannedDuration) : repetitions;
-    const roundCueResult = cueMode === "random"
+    const baseCueResult = cueMode === "random"
       ? createTrainerCuePattern(dynamicsPattern, "random", cueBeat, fillCueStartStep, roundCueSeed, cueEveryBars, cueLeadBeats, plannedRepetitions, cueVoice, cueSequence.cues)
       : cueResult;
-    const roundPattern = cueMode === "random" ? roundCueResult.pattern : pattern;
+    const roundCueResult = applyRoundTempoRamp ? {
+      ...baseCueResult,
+      pattern: rampPattern(baseCueResult.pattern),
+      ...(baseCueResult.repetitionPatterns ? { repetitionPatterns: baseCueResult.repetitionPatterns.map(rampPattern) } : {}),
+    } : baseCueResult;
+    const roundPattern = roundCueResult.pattern;
     if (learningMode === 'build-limbs' && (!roundPattern.hits.some(hit => hit.instrument === 'kick') || !roundPattern.hits.some(hit => hit.instrument !== 'kick'))) { setAudioMessage('Choose a pattern with kick and hand voices for the limb-building sequence.'); return; }
     if (learningMode === 'listen-copy-solo') setSound(true);
     if (!skipReset) reset(); if (cueMode === "random") setCueSeed(roundCueSeed); activeRoundPatternRef.current = roundPattern; activeCueResultRef.current = roundCueResult; setActiveCueResult(roundCueResult);
@@ -1057,14 +1116,15 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     if (trainerMode === "self" && tempoBuild && !tempoLadder) nextBpm = Math.max(pattern.tempoRange[0], Math.min(pattern.tempoRange[1], bpm + (rating === "clean" ? 2 : rating === "missed" ? -2 : 0)));
     if (ratingsRef.current.length >= repetitionsRef.current) { if (nextBpm !== bpm) setBpm(nextBpm); finish(); return; }
     repetitionRef.current = ratingsRef.current.length; setRepetition(repetitionRef.current);
-    const nextDuration = roundDurationMs(pattern, nextBpm);
+    const roundPattern = activeRoundPatternRef.current ?? pattern;
+    const nextDuration = roundDurationMs(roundPattern, nextBpm);
     if (nextBpm !== bpm) setBpm(nextBpm);
     startAtRef.current = at - repetitionRef.current * nextDuration;
-    guideRef.current = guideRoundHits(pattern, nextBpm, startAtRef.current, repetitions, feel, { swingRatio, pocketMs });
+    guideRef.current = guideRoundHits(roundPattern, nextBpm, startAtRef.current, repetitions, feel, { swingRatio, pocketMs });
     lastStepRef.current = -1; setStep(0); setPhase("running");
   };
-  const pause = () => { if (phaseRef.current !== "running" && phaseRef.current !== "count-in") return; vibrateTrainer(0); setPausedFrom(phaseRef.current); pauseAtRef.current = performance.now(); guideRef.current.forEach((target, index) => { if (target.at > pauseAtRef.current) guidePlayedRef.current.delete(index); }); scheduledClickRef.current.clear(); scheduledBackingRef.current.clear(); silenceBacking(); audioRef.current?.silence(); if (recorderRef.current?.state === "recording") recorderRef.current.pause(); setPhase("paused"); };
-  const resume = () => { if (phaseRef.current !== "paused") return; const shift = performance.now() - pauseAtRef.current; startAtRef.current += shift; expectedRef.current.forEach((target) => { target.at += shift; }); guideRef.current.forEach(target => { target.at += shift; }); scheduledClickRef.current.clear(); scheduledBackingRef.current.clear(); if (recorderRef.current?.state === "paused") recorderRef.current.resume(); setPhase(pausedFrom); };
+  const pause = () => { if (phaseRef.current !== "running" && phaseRef.current !== "count-in") return; vibrateTrainer(0); setPausedFrom(phaseRef.current); pauseAtRef.current = performance.now(); guideRef.current.forEach((target, index) => { if (target.at > pauseAtRef.current) guidePlayedRef.current.delete(index); }); scheduledClickRef.current.clear(); scheduledMidiRef.current.clear(); scheduledBackingRef.current.clear(); silenceBacking(); silenceMidiOutput(); audioRef.current?.silence(); if (recorderRef.current?.state === "recording") recorderRef.current.pause(); setPhase("paused"); };
+  const resume = () => { if (phaseRef.current !== "paused") return; const shift = performance.now() - pauseAtRef.current; startAtRef.current += shift; expectedRef.current.forEach((target) => { target.at += shift; }); guideRef.current.forEach(target => { target.at += shift; }); scheduledClickRef.current.clear(); scheduledMidiRef.current.clear(); scheduledBackingRef.current.clear(); if (recorderRef.current?.state === "paused") recorderRef.current.resume(); setPhase(pausedFrom); };
   const startLatencyCalibration = async () => {
     if (phaseRef.current !== "idle" && phaseRef.current !== "complete") return;
     if (!audioRef.current) audioRef.current = createTrainerAudio();
@@ -1095,7 +1155,9 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     const now = performance.now();
     const graceDuringCountIn = phaseRef.current === "count-in" && expectedRef.current.some((target) => !target.matched && Math.abs(now - target.at) <= 100);
     if ((phaseRef.current !== "running" && !graceDuringCountIn) || trainerMode !== "scored" || sourceRef.current !== input) return;
-    const currentStage = learningStage(learningMode, Math.max(0, Math.floor((now - startAtRef.current) / roundDurationMs(pattern, bpm))), repetitionsRef.current);
+    const activePattern = activeRoundPatternRef.current ?? pattern;
+    const activeDuration = roundDurationMs(activePattern, bpm);
+    const currentStage = learningStage(learningMode, Math.max(0, Math.floor((now - startAtRef.current) / activeDuration)), repetitionsRef.current);
     if (currentStage === 'Listen' && !expectedRef.current.some(target => !target.matched && target.instrument === instrument && Math.abs(now - latencyRef.current - target.at) <= 100)) return;
     const buzz = [...hitsRef.current].reverse().find(hit => hit.instrument === instrument && hit.articulation === 'buzz' && hit.atMs !== undefined && now - latencyRef.current - startAtRef.current - hit.atMs >= 0 && now - latencyRef.current - startAtRef.current - hit.atMs <= 180);
     if (buzz && buzz.atMs !== undefined) { const elapsed = Math.round(now - latencyRef.current - startAtRef.current - buzz.atMs); if (elapsed - (buzz.sustainMs ?? 0) <= 65) buzz.sustainMs = elapsed; setHits([...hitsRef.current]); return; }
@@ -1125,6 +1187,12 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       disconnectMidi(); const access = await navigator.requestMIDIAccess({ sysex: false }); midiRef.current = access;
       const bind = () => {
         const inputs = [...access.inputs.values()]; setMidiInputs(inputs.map((input) => ({ id: input.id, name: input.name ?? "MIDI input" })));
+        const outputs = [...access.outputs.values()];
+        setMidiOutputs(outputs.map(output => ({ id: output.id, name: output.name ?? "MIDI output" })));
+        if (!outputs.some(output => output.id === midiOutputIdRef.current)) {
+          midiOutputIdRef.current = outputs[0]?.id ?? "";
+          setMidiOutputId(midiOutputIdRef.current);
+        }
         inputs.forEach((input) => { input.onmidimessage = (event) => {
           const data = event.data, note = data ? midiNoteFromMessage(data) : null; if (note === null) return;
           const key = "midi:" + input.id; chooseProfile(key);
@@ -1519,7 +1587,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       accuracyTarget: customRoutineAccuracyTarget,
       timingTarget: customRoutineTimingTarget
     };
-    const transfer: TrainerSetupTransfer = { version: 1, patternId: remapId(patternId), bpm, repetitions: repetitions as TrainerSetupTransfer["repetitions"], countInBeats: countInBeats as TrainerSetupTransfer["countInBeats"], trainerMode, source, audioVoice, tempoBuild, tempoLadder, tempoLadderAdaptive, hapticCues, tempoStep: tempoLadderStep, tempoTarget: tempoLadderTarget, tempoFailure: tempoLadderFailure, pathAccuracyTarget, pathTimingTarget, loopEnabled, loopStartBeat: activeLoopStartBeat, loopEndBeat: activeLoopEndBeat, fillPractice, fillPatternId: remapId(fillPatternId), fillAfterBars: fillAfterBars as TrainerSetupTransfer["fillAfterBars"], handPattern, leadHand, spokenCount, dynamicsPractice, dynamicsExercise, practicePathId, customPatterns: packaged.patterns, feel, clickMode, limbFocus, customRoutine, swingRatio, pocketMs, learningMode, phraseBars, variationId: activeVariationId, cueMode, cueVoice, cueSequence, cueBeat, cueEveryBars, cueLeadBeats, cueAdaptive, trainerDrumLevel, trainerKit, trainerVoiceLevels, trainerVoiceMix, trainerEffects, trainerClickLevel, clickSound, midiMap: { ...activeProfile.midiMap }, midiArticulations: { ...activeProfile.midiArticulations }, midiVelocityRanges: { ...activeProfile.midiVelocityRanges }, midiHands: { ...(activeProfile.midiHands ?? {}) }, midiHandChannels: activeProfile.midiHandChannels ?? { left: null, right: null } };
+    const transfer: TrainerSetupTransfer = { version: 1, patternId: remapId(patternId), bpm, repetitions: repetitions as TrainerSetupTransfer["repetitions"], countInBeats: countInBeats as TrainerSetupTransfer["countInBeats"], trainerMode, source, audioVoice, tempoBuild, tempoRampEnabled, tempoRampTargetBpm, tempoLadder, tempoLadderAdaptive, hapticCues, tempoStep: tempoLadderStep, tempoTarget: tempoLadderTarget, tempoFailure: tempoLadderFailure, pathAccuracyTarget, pathTimingTarget, loopEnabled, loopStartBeat: activeLoopStartBeat, loopEndBeat: activeLoopEndBeat, fillPractice, fillPatternId: remapId(fillPatternId), fillAfterBars: fillAfterBars as TrainerSetupTransfer["fillAfterBars"], handPattern, leadHand, spokenCount, dynamicsPractice, dynamicsExercise, practicePathId, customPatterns: packaged.patterns, feel, clickMode, limbFocus, customRoutine, swingRatio, pocketMs, learningMode, phraseBars, variationId: activeVariationId, cueMode, cueVoice, cueSequence, cueBeat, cueEveryBars, cueLeadBeats, cueAdaptive, trainerDrumLevel, trainerKit, trainerVoiceLevels, trainerVoiceMix, trainerEffects, trainerClickLevel, clickSound, midiMap: { ...activeProfile.midiMap }, midiArticulations: { ...activeProfile.midiArticulations }, midiVelocityRanges: { ...activeProfile.midiVelocityRanges }, midiHands: { ...(activeProfile.midiHands ?? {}) }, midiHandChannels: activeProfile.midiHandChannels ?? { left: null, right: null } };
     const blob = new Blob([createTrainerSetupTransfer(transfer)], { type: "application/json" });
     const url = URL.createObjectURL(blob), link = document.createElement("a");
     link.href = url; link.download = "drum-hero-trainer-setup.json"; document.body.append(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1551,7 +1619,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
         setCustomRoutineName(transfer.customRoutine.name); setCustomRoutineSteps(transfer.customRoutine.steps);
         setCustomRoutineGated(transfer.customRoutine.gated); setCustomRoutineAccuracyTarget(transfer.customRoutine.accuracyTarget); setCustomRoutineTimingTarget(transfer.customRoutine.timingTarget);
       }
-      setRepetitions(transfer.repetitions); setCountInBeats(transfer.countInBeats); setTempoBuild(transfer.tempoBuild && !transfer.tempoLadder); setTempoLadder(transfer.tempoLadder); setTempoLadderAdaptive(transfer.tempoLadderAdaptive ?? false); setHapticCues(transfer.hapticCues ?? false); setTempoLadderStep(transfer.tempoStep); setTempoLadderTarget(transfer.tempoTarget); setTempoLadderFailure(transfer.tempoFailure);
+      setRepetitions(transfer.repetitions); setCountInBeats(transfer.countInBeats); setTempoBuild(transfer.tempoBuild && !transfer.tempoLadder); setTempoRampEnabled(transfer.tempoRampEnabled ?? false); setTempoRampTargetBpm(transfer.tempoRampTargetBpm ?? transfer.bpm); setTempoLadder(transfer.tempoLadder); setTempoLadderAdaptive(transfer.tempoLadderAdaptive ?? false); setHapticCues(transfer.hapticCues ?? false); setTempoLadderStep(transfer.tempoStep); setTempoLadderTarget(transfer.tempoTarget); setTempoLadderFailure(transfer.tempoFailure);
       setPathAccuracyTarget(transfer.pathAccuracyTarget); setPathTimingTarget(transfer.pathTimingTarget);
       setLoopEnabled(transfer.loopEnabled); setLoopUnit("beats"); setLoopStartBeat(transfer.loopStartBeat); setLoopEndBeat(transfer.loopEndBeat);
       const importFillPractice = (transfer.fillPractice || transfer.cueMode === "fill") && Boolean(nextFill);
@@ -1685,7 +1753,11 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const notationPassIndex = phase === "complete" && round
     ? Math.max(0, Math.min((round.repetitions ?? repetitions) - 1, notationReviewPass - 1))
     : repetition;
-  const currentCuePattern = cueMode === "random" ? currentCueResult.repetitionPatterns?.[notationPassIndex] ?? pattern : pattern;
+  const activeScorePattern = activeRoundPatternRef.current;
+  const isShowingActiveRoundScore = Boolean(activeScorePattern && activeScorePattern.id === pattern.id && ["count-in", "running", "paused", "rating"].includes(phase) || activeScorePattern && activeScorePattern.id === pattern.id && phase === "complete" && round?.patternId === pattern.id);
+  const currentCuePattern = cueMode === "random"
+    ? currentCueResult.repetitionPatterns?.[notationPassIndex] ?? pattern
+    : isShowingActiveRoundScore ? activeScorePattern! : pattern;
   const notationPattern = useMemo(() => ({
     ...currentCuePattern,
     hits: currentCuePattern.hits.filter((hit) => stage === "Listen" ||
@@ -1693,18 +1765,29 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       (stage !== "Hands" || hit.instrument !== "kick") &&
       (trainerMode !== "scored" || source !== "audio-timing" || hit.instrument === audioVoice))
   }), [audioVoice, currentCuePattern, source, stage, trainerMode]);
-  const notationFeedback = useMemo(() => {
+  const passNotationFeedback = useMemo(() => {
     if (trainerMode !== "scored") return [];
     const sourceHits = phase === "complete" ? round?.hits ?? [] : hits;
-    const duration = Math.max(1, roundDurationMs(currentCuePattern, bpm));
-    const stepMs = stepDurationMs(bpm, currentCuePattern.subdivision);
+    const feedbackBpm = phase === "complete" && round ? round.bpm : bpm;
+    const feedbackPattern = phase === "complete" && round
+      ? trainerPatternForTempoMap(currentCuePattern, feedbackBpm, round.tempoMap)
+      : currentCuePattern;
+    const duration = Math.max(1, roundDurationMs(feedbackPattern, feedbackBpm));
     const lastStep = Math.max(0, Math.round(currentCuePattern.beats * currentCuePattern.subdivision / 4) - 1);
     const grouped = new Map<string, { instrument: TrainerVoice; step: number; reviews: Array<"matched" | "missed" | "early" | "late" | "violation"> }>();
     for (const hit of sourceHits) {
       const pass = hit.repetition ?? (typeof hit.atMs === "number" ? Math.max(0, Math.floor(hit.atMs / duration)) : 0);
       if (pass !== notationPassIndex) continue;
       const elapsedInPass = typeof hit.atMs === "number" ? hit.atMs - pass * duration : 0;
-      const step = Math.max(0, Math.min(lastStep, Math.round(hit.step ?? elapsedInPass / stepMs)));
+      let inferredStep = hit.step;
+      if (!Number.isInteger(inferredStep)) {
+        const elapsed = ((elapsedInPass % duration) + duration) % duration;
+        const lower = trainerStepAtElapsedMs(feedbackPattern, feedbackBpm, elapsed);
+        const before = trainerStepStartMs(feedbackPattern, feedbackBpm, lower);
+        const after = lower >= lastStep ? duration : trainerStepStartMs(feedbackPattern, feedbackBpm, lower + 1);
+        inferredStep = elapsed - before > after - elapsed ? Math.min(lastStep, lower + 1) : lower;
+      }
+      const step = Math.max(0, Math.min(lastStep, inferredStep ?? 0));
       const review = hit.rating === "extra" ? "violation"
         : hit.rating === "miss" ? "missed"
           : hit.offsetMs !== null && hit.offsetMs < -50 ? "early"
@@ -1721,9 +1804,12 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       return { instrument: item.instrument, step: item.step, review, ...(reviews.length > 1 ? { count: reviews.length } : {}) };
     });
   }, [bpm, currentCuePattern, hits, notationPassIndex, phase, round, trainerMode]);
+  const historyHeatmap = useMemo(() => {
+    const candidates = round ? [round, ...saved.rounds.filter(item => item.id !== round.id)] : saved.rounds;
+    return trainerHistoryNotationFeedback(candidates, currentCuePattern, 12);
+  }, [currentCuePattern, round, saved.rounds]);
+  const notationFeedback = showHistoryHeatmap ? historyHeatmap.feedback : passNotationFeedback;
   const currentHandCues = getStickingCues(currentCuePattern.hits, handPattern, leadHand);
-  const visibleHits = currentCuePattern.hits.filter((hit) => hit.step === step);
-  const visibleCue = visibleHits.map((hit) => `${hit.instrument}${hit.midiArticulationTarget || hit.articulation ? ` ${articulationAbbreviation(hit.midiArticulationTarget ?? hit.articulation!)}` : ""}${showStickingCues && hit.instrument !== "kick" && currentHandCues.get(hit) ? ` ${currentHandCues.get(hit)}` : ""}`).join(" + ");
   const activeCueCallout = phase === "running" && cueMode === "random"
     ? currentCueResult.callouts?.find((callout) => callout.repetition === repetition && callout.step === step)?.label ?? ""
     : phase === "running" && cueResult.cueSteps.includes(step)
@@ -1731,6 +1817,12 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       : "";
   const playAlongHref = buildPlayAlongHref(selectedPattern.name, bpm, backingStyle);
   const currentCount = trainerMode === "scored" ? hits.filter((hit) => hit.rating === "great" || hit.rating === "good").length : ratings.filter((rating) => rating === "clean").length;
+  const activeRoundSourcePattern = activeRoundPatternRef.current;
+  const roundSourcePattern = round
+    ? activeRoundSourcePattern?.id === round.patternId
+      ? activeRoundSourcePattern ?? undefined
+      : availablePatterns.find(item => item.id === round.patternId) ?? (pattern.id === round.patternId ? pattern : undefined)
+    : undefined;
   const midiMapKey = profileKey.startsWith("midi:") ? profileKey : (midiInputs[0] ? "midi:" + midiInputs[0].id : "midi:default");
   const midiProfile = getTrainerDeviceProfile(saved, midiMapKey);
   const midiMap = midiProfile.midiMap;
@@ -1995,13 +2087,14 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       {showStickingCues && <fieldset disabled={settingsLocked}><legend>Sticking cues</legend><label>Hand pattern<select value={handPattern} onChange={(event) => setHandPattern(event.target.value as HandPattern)}><option value="alternating">Alternating singles</option><option value="paradiddle">Single paradiddle · RLRR LRLL</option><option value="double-strokes">Double strokes · RRLL</option></select></label><label>Lead hand<select value={leadHand} onChange={(event) => setLeadHand(event.target.value as "R" | "L")}><option value="R">Right hand</option><option value="L">Left hand</option></select></label><small>Rudiment patterns keep their written sticking. Other grooves use the selected hand pattern. Kick notes stay assigned to the foot.</small></fieldset>}
       <fieldset disabled={settingsLocked}><legend>Spoken count</legend><label>Count style<select value={spokenCount} onChange={(event) => setSpokenCount(event.target.value as SpokenCount)}><option value="off">Off</option><option value="beats">Beat numbers</option><option value="subdivisions">Subdivisions when the pace allows</option></select></label><small>Uses browser speech when available. At fast tempos, it switches to beat numbers; the metronome stays on time.</small></fieldset>
       <fieldset disabled={settingsLocked}><legend>Feel target</legend><label>Swing offbeat position · {Math.round(swingRatio * 100)}%<input type="range" min="0.5" max="0.75" step="0.01" value={swingRatio} onChange={event => setSwingRatio(Number(event.target.value))} /></label><label>Snare delay · {pocketMs} ms<input type="range" min="0" max="80" step="5" value={pocketMs} onChange={event => setPocketMs(Number(event.target.value))} /></label><button type="button" onClick={() => void previewFeel()}>Listen to this feel</button><label>Timing profile<select value={feel} onChange={(event) => setFeel(event.target.value as TrainerFeel)}><option value="straight">Straight · on the grid</option><option value="shuffle">Swing eighth-note offbeats</option><option value="laid-back">Laid-back snare</option><option value="shuffle-laid-back">Swing with a laid-back snare</option></select></label><small>Timing scores compare against this feel. Shuffle changes eighth-note offbeats; laid-back shifts snare targets slightly behind the pulse.</small></fieldset>
-      <fieldset disabled={settingsLocked}><legend>Click pattern</legend><label>Metronome<select value={clickMode} onChange={(event) => setClickMode(event.target.value as TrainerClickMode)}><option value="all">Every beat</option><option value="backbeat">Beats 2 and 4</option><option value="subdivisions">Subdivisions only</option><option value="sparse-bars">Odd-numbered bars only</option><option value="progressive-silence">Two bars on, two bars silent</option></select></label><small>{clickMode === "progressive-silence" ? "The count-in stays audible. The click returns after each silent pair of bars." : "The count-in and latency calibration keep a full beat click."}</small><label><input type="checkbox" checked={hapticCues} disabled={typeof navigator === "undefined" || typeof navigator.vibrate !== "function"} onChange={event => { setHapticCues(event.target.checked); if (!event.target.checked) vibrateTrainer(0); }} /> Haptic beat cues</label><small>{typeof navigator !== "undefined" && typeof navigator.vibrate === "function" ? "A short pulse marks the count-in and each beat." : "Haptic cues are unavailable in this browser or on this device."}</small></fieldset>
+      <fieldset disabled={settingsLocked}><legend>Click pattern</legend><label>Metronome<select value={clickMode} onChange={(event) => setClickMode(event.target.value as TrainerClickMode)}><option value="all">Every beat</option><option value="backbeat">Beats 2 and 4</option><option value="subdivisions">Subdivisions only</option><option value="sparse-bars">Odd-numbered bars only</option><option value="progressive-silence">Two bars on, two bars silent</option></select></label><small>{clickMode === "progressive-silence" ? "The count-in stays audible. The click returns after each silent pair of bars." : "The count-in and latency calibration keep a full beat click."}</small><label><input type="checkbox" checked={hapticCues} disabled={!hapticsAvailable} onChange={event => { setHapticCues(event.target.checked); if (!event.target.checked) vibrateTrainer(0); }} /> Haptic beat cues</label><small>{hapticsAvailable ? "A short pulse marks the count-in and each beat." : "Haptic cues are unavailable in this browser or on this device."}</small></fieldset>
       <fieldset disabled={settingsLocked}><legend>Limb focus</legend><label>Practice<select value={limbFocus} onChange={(event) => { setAdaptiveMode("standard"); setTimingDrillFocus(null); setLimbFocus(event.target.value as TrainerLimbFocus); reset(); }}><option value="all">Full pattern · hands and feet</option><option value="hands">Hands only · kick hits count extra</option><option value="feet">Feet only · hand hits count extra</option></select></label><small>Isolate one part of the groove, then return to the full pattern and coordinate both limbs.</small></fieldset>
       <fieldset disabled={settingsLocked} className="trainer-voice-practice"><legend>Isolate or layer drum voices</legend><label>Voice practice<select value={voicePractice} onChange={(event) => { setVoicePractice(event.target.value as typeof voicePractice); setVoiceLayerCount(1); reset(); }}><option value="all">All voices</option><option value="single">One voice at a time</option><option value="layers">Build in layers</option></select></label>{voicePractice === "single" && <label>Focus voice<select value={activeVoiceFocus} onChange={(event) => { setVoiceFocus(event.target.value as TrainerVoice); reset(); }}>{patternVoices.map((voice) => <option key={voice} value={voice}>{voice}</option>)}</select></label>}{voicePractice === "layers" && <><label>Layers to play together<select value={Math.min(voiceLayerCount, Math.max(1, patternVoices.length))} onChange={(event) => { setVoiceLayerCount(Number(event.target.value)); reset(); }}>{Array.from({ length: Math.max(1, patternVoices.length) }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count} of {patternVoices.length} voices</option>)}</select></label><small>Layers add each voice present in this groove, from common kit voices to auxiliary percussion.</small></>}</fieldset>
       <fieldset disabled={settingsLocked} className="trainer-adaptive-options"><legend>Adapt the playing part</legend><label>Practice option<select value={adaptiveMode} onChange={(event) => { setAdaptiveMode(event.target.value as typeof adaptiveMode); setLimbFocus("all"); setTimingDrillFocus(null); reset(); }}><option value="standard">Standard pattern</option><option value="seated">Seated / no kick target</option><option value="single-voice">One voice / reduced reach</option></select></label>{adaptiveMode === "single-voice" && <label>Use this voice<select value={adaptiveVoice} onChange={(event) => { setAdaptiveVoice(event.target.value as TrainerVoice); reset(); }}>{voices.map((voice) => <option key={voice} value={voice}>{voice}</option>)}</select></label>}<p>{adaptiveMode === "seated" ? "Kick targets are removed so the selected pattern can be played with the hands. Use a comfortable position and adjust tempo or repetitions as needed." : adaptiveMode === "single-voice" ? `All rhythm targets use ${adaptiveVoice}; this keeps the timing while reducing movement between kit surfaces.` : "Choose a comfortable tempo and set length. Adaptive rounds are labelled and kept out of full-pattern comparison scores."}</p>{adaptiveMode !== "standard" && <button type="button" className="button-secondary" onClick={() => { setAdaptiveMode("standard"); setLimbFocus("all"); reset(); }}>Return to standard pattern</button>}</fieldset>
       {adaptiveMode !== "standard" && <AdaptivePracticeFeedback mode={adaptiveMode} voice={adaptiveVoice} pattern={selectedDisplay.name} />}
       <div className="trainer-round-options"><label>Repetitions<select value={repetitions} disabled={settingsLocked} onChange={(event) => setRepetitions(Number(event.target.value))}>{REPETITIONS.map((count) => <option key={count} value={count}>{count}</option>)}</select></label><label>Count-in<select value={countInBeats} disabled={settingsLocked} onChange={(event) => setCountInBeats(Number(event.target.value))}>{[1, 2, 4].map((count) => <option key={count} value={count}>{count} beat{count === 1 ? "" : "s"}</option>)}</select></label></div>
       <label className="trainer-tempo-build"><input type="checkbox" checked={tempoBuild} disabled={settingsLocked} onChange={(event) => { setTempoBuild(event.target.checked); if (event.target.checked) { setTempoLadder(false); setTempoLadderMessage(""); } }} /> Build tempo automatically: self ratings adjust each pass; scored rounds use accuracy, misses, and timing steadiness</label>
+      <fieldset disabled={settingsLocked}><legend>In-round tempo ramp</legend><label><input type="checkbox" checked={tempoRampEnabled} disabled={getPatternBarCount(pattern) < 2} onChange={event => setTempoRampEnabled(event.target.checked)} /> Change tempo bar by bar during each pass</label>{tempoRampEnabled && <label>Reach this tempo by the final bar<input type="number" min={pattern.tempoRange[0]} max={pattern.tempoRange[1]} step={1} value={Math.max(pattern.tempoRange[0], Math.min(pattern.tempoRange[1], tempoRampTargetBpm))} onChange={event => { const value = Number(event.target.value); if (Number.isInteger(value)) setTempoRampTargetBpm(Math.max(pattern.tempoRange[0], Math.min(pattern.tempoRange[1], value))); }} /> BPM</label>}<small>The round starts at {bpm} BPM and reaches {Math.max(pattern.tempoRange[0], Math.min(pattern.tempoRange[1], tempoRampTargetBpm))} BPM on the final bar. Imported meter changes stay on the notation.</small></fieldset>
       <fieldset disabled={settingsLocked}><legend>Tempo ladder</legend><label><input type="checkbox" checked={tempoLadder} onChange={(event) => { setTempoLadder(event.target.checked); if (event.target.checked) setTempoBuild(false); setTempoLadderMessage(""); }} /> Raise the target after a successful full round</label>{tempoLadder && <><label>Increase by<select value={tempoLadderStep} onChange={(event) => setTempoLadderStep(Number(event.target.value) as 2 | 5 | 10)}><option value={2}>2 BPM</option><option value={5}>5 BPM</option><option value={10}>10 BPM</option></select></label><label><input type="checkbox" checked={tempoLadderAdaptive} onChange={event => setTempoLadderAdaptive(event.target.checked)} /> Adapt step size to timing stability</label><label>Pass target<select value={tempoLadderTarget} onChange={(event) => setTempoLadderTarget(Number(event.target.value) as 70 | 80 | 90 | 95)}>{[70, 80, 90, 95].map((target) => <option key={target} value={target}>{target}%</option>)}</select></label><label>If a round misses the target<select value={tempoLadderFailure} onChange={(event) => setTempoLadderFailure(event.target.value as "repeat" | "lower")}><option value="repeat">Repeat this tempo</option><option value="lower">Lower by one step</option></select></label><small>{trainerMode === "scored" ? `Advance at ${tempoLadderTarget}% accuracy with at most 5% misses and steady timing (35 ms average offset, 25 ms spread).` : `Advance when at least ${tempoLadderTarget}% of passes are clean with no missed pass.`}</small></>}</fieldset>
       <fieldset disabled={settingsLocked}><legend>Dynamics practice</legend><label><input type="checkbox" checked={dynamicsPractice} onChange={(event) => { setDynamicsPractice(event.target.checked); reset(); }} /> Add strike-strength targets</label>{dynamicsPractice && <label>Exercise<select value={dynamicsExercise} onChange={event => { setDynamicsExercise(event.target.value as TrainerDynamicsExercise); reset(); }}><option value="contrast">Accents and ghost notes</option><option value="crescendo">Crescendo through each bar</option><option value="evenness">Even volume</option></select></label>}<small>{dynamicsPractice ? "The step grid shows a target strength from 0–127. MIDI velocity or calibrated audio reports how closely you matched it; keyboard and touch remain usable for timing." : "Add a dynamics target when you want to practise accents, crescendos, or even volume."}</small></fieldset>
       <fieldset disabled={settingsLocked} className="trainer-cue-practice">
@@ -2039,9 +2132,12 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
         <div className="trainer-count"><strong>{rehearsalSeconds !== null ? timedRemaining : Math.min(repetition + 1, repetitions)}<small>{rehearsalSeconds !== null ? " sec" : ` / ${repetitions}`}</small></strong><span>{rehearsalSeconds !== null ? "Time left" : "Repetition"}</span><strong>{currentCount}</strong><span>{trainerMode === "self" ? "Clean" : "Great + Good"}</span></div>
         {(phase === "count-in" || phase === "calibrating") && <div className="trainer-countin" role="timer">{phase === "calibrating" ? "Latency calibration · " + latencyTaps + "/" + CALIBRATION_BEATS : "Count in"}<strong>{countIn}</strong></div>}
         <p className="trainer-score-prompt">{t("Follow the drum staff notation. The active score shows the notes to play and the count below each beat.")}</p>
+        {trainerMode === "scored" && <label className="trainer-history-heatmap-toggle"><input type="checkbox" checked={showHistoryHeatmap} disabled={historyHeatmap.roundCount < 2 || phase === "running" || phase === "count-in"} onChange={event => setShowHistoryHeatmap(event.target.checked)} /> Show recent-session feedback on the notation</label>}
+        {showHistoryHeatmap && <p className="trainer-session-status" role="status">Notation feedback summarizes {historyHeatmap.roundCount} recent reliable scored rounds for this pattern. Input-clipped and uncertain audio rounds are excluded.</p>}
         <TrainerScoreCard pattern={notationPattern} bpm={bpm} feel={feel} focus={hasFocusedTimingDrill && timingDrillFocus ? `${timingDrillFocus.instrument}, beat ${timingDrillFocus.beat}` : voicePractice === "single" ? `${voiceFocus} only` : loopEnabled ? `loop · ${loopUnit === "bars" ? `bars ${visibleLoopStartBar}–${visibleLoopEndBar}` : `beats ${visibleLoopStartBeat}–${visibleLoopEndBeat}`}` : stage === "Feet" ? "feet part" : stage === "Hands" ? "hands part" : "full pattern"}>
           <TrainerNotationView
             pattern={notationPattern}
+            bpm={bpm}
             currentStep={phase === "running" || phase === "paused" ? step : undefined}
             feedback={notationFeedback}
             barActions={(phase === "idle" || phase === "complete") ? {
@@ -2064,7 +2160,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
         })}</div></details>
         {hasDynamicsTargets && <small className="trainer-dynamics-legend">T = target strike strength on a 0–127 scale. Use MIDI or calibrated audio input for strength scoring.</small>}
         {pattern.hits.some((hit) => hit.articulation || hit.midiArticulationTarget) && <small className="trainer-dynamics-legend">fl = flam · dr = drag · z = buzz roll · CH = closed hi-hat · O = open hi-hat · P = pedal hi-hat · R = ride · C = crash · RS = rimshot · SS = side-stick. Articulation targets are marked on the drum staff.</small>}
-        <p className="trainer-learning-stage" role="status">{stage}{learningMode !== "normal" ? ` · pass ${Math.min(repetition + 1, repetitions)}/${repetitions}` : ""}</p>{upcomingStage && <p className="trainer-stage-upcoming">Coming next: {upcomingStage}. The staff score will show the active part.</p>}{activeCueCallout && <p className="trainer-cue-response" role="status" aria-live="polite" aria-atomic="true">{activeCueCallout}</p>}<p className="trainer-cue" aria-live="off">{phase === "rating" ? "How did that repetition feel?" : phase === "complete" ? "Round complete" : phase === "idle" ? "Ready when you are" : phase === "calibrating" ? "Tap the beat with Space, Enter, or the button below" : visibleCue || "Keep the pulse"}</p>
+        <p className="trainer-learning-stage" role="status">{stage}{learningMode !== "normal" ? ` · pass ${Math.min(repetition + 1, repetitions)}/${repetitions}` : ""}</p>{upcomingStage && <p className="trainer-stage-upcoming">Coming next: {upcomingStage}. The staff score will show the active part.</p>}{activeCueCallout && <p className="trainer-cue-response" role="status" aria-live="polite" aria-atomic="true">{activeCueCallout}</p>}<p className="trainer-cue" aria-live="off">{phase === "rating" ? "How did that repetition feel?" : phase === "complete" ? "Round complete" : phase === "idle" ? "Ready when you are" : phase === "calibrating" ? "Tap the beat with Space, Enter, or the button below" : phase === "running" || phase === "paused" ? "Follow the notation" : "Keep the pulse"}</p>
         <div className="transport"><button className="button" onClick={() => void start()} disabled={settingsLocked}>{phase === "complete" ? "New round" : "Start round"}</button><button className="button-secondary" onClick={pause} disabled={phase !== "running" && phase !== "count-in"}>Pause</button><button className="button-secondary" onClick={resume} disabled={phase !== "paused"}>Resume</button><button className="button-secondary" onClick={reset} disabled={phase === "idle"}>Reset</button></div>
         {recoveryAvailable && <div className="trainer-recovery-controls" aria-label="Round recovery"><button type="button" onClick={restartSlower}>Restart 8% slower</button><button type="button" onClick={repeatCurrentBar}>Repeat current bar</button>{(loopEnabled || hasFocusedTimingDrill) && <button type="button" onClick={returnToFullPhrase}>Return to full phrase</button>}</div>}
         {phase === "calibrating" && <button type="button" className="button-secondary" onClick={() => receiveHit("snare", source)}>Tap with the beat</button>}
@@ -2087,7 +2183,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
         {lastHit && <p className="trainer-last-hit" role="status">{lastHit.rating.toUpperCase()} · {lastHit.instrument}{lastHit.midiArticulation ? ` · ${lastHit.midiArticulation.replaceAll("-", " ")}` : ""}{lastHit.articulation ? ` · ${articulationAbbreviation(lastHit.articulation)} target` : ""}{lastHit.offsetMs === null ? "" : ` · ${lastHit.offsetMs > 0 ? "+" : ""}${lastHit.offsetMs} ms`}{lastVelocity === null ? "" : ` · ${source === "midi" ? "MIDI velocity" : source.startsWith("audio-") ? "estimated strength" : "strength"} ${lastVelocity}`}{lastHit.accentTarget ? " · accent target" : ""}</p>}
         {liveTimingCoach && <p className="trainer-live-coach" role="status" aria-live="polite">Timing coach · {liveTimingCoach.message}</p>}
         {phase === "complete" && cueAdaptiveMessage && <p className="trainer-live-coach" role="status">{cueAdaptiveMessage}</p>}
-        {round && <div className="trainer-result"><h3>Round recap</h3>{round.result && round.hits?.some(hit => Number.isFinite(hit.atMs)) && <TrainerPerformanceMidiExport round={round} />}{round.result && <TrainerRoundExplanation round={round} pattern={pattern} />}{round.result && <TrainerNextDrill round={round} rounds={roundsWithCurrent} pattern={pattern} disabled={settingsLocked} onIsolateVoice={setupNextVoiceDrill} onChangeTempo={setupNextTempoDrill} />}{round.durationSeconds && <p>Timed practice · {round.durationSeconds} seconds of playing time.</p>}{challenge && challenge.patterns.some(item => item.id === round.patternId) && round.durationSeconds === challenge.durationSeconds && round.result && !round.inputClipped && !round.uncertainDetections && <p>{round.result.accuracy >= challenge.targetAccuracy ? 'Challenge target met' : 'Keep practising toward the challenge target'} · {round.result.accuracy}% / {challenge.targetAccuracy}% using {round.source}.</p>}{Boolean(round.uncertainDetections || round.inputClipped) && <p role="status">Input quality affected this round: {round.uncertainDetections ?? 0} uncertain detections{round.inputClipped ? ", clipping detected" : ""}. Recheck calibration before comparing this score. This round is excluded from comparable trends.</p>}{coaching && <div className="trainer-next-action"><strong>Next practice focus</strong><p>{coaching.text}</p><p>Isolate {coaching.instrument} on this beat and repeat it for one minute at {coaching.bpm} BPM.</p><button type="button" disabled={settingsLocked} onClick={startCoachingDrill}>Start a 60-second {coaching.instrument} drill</button></div>}{focusProgression && round.focusedDrill && coachingSourceRound && <div className="trainer-focus-progression" aria-live="polite"><h4>Focus drill progress</h4><p>Beat {round.focusedDrill.beat} accuracy: {focusProgression.baselineAccuracy}% in the source round → {focusProgression.drillAccuracy}% in the drill. Typical timing: {focusProgression.baselineTimingMs === null ? "not available" : `${focusProgression.baselineTimingMs} ms`} → {focusProgression.drillTimingMs === null ? "not available" : `${focusProgression.drillTimingMs} ms`}.</p><p>{focusProgression.message}</p><button type="button" className="button-secondary" disabled={settingsLocked} onClick={() => startFocusedDrill(round.focusedDrill!.instrument, focusProgression.nextBeat, focusProgression.nextBpm, coachingSourceRound.id, round.focusedDrill!.sourcePatternId ?? phrase.id)}>{focusProgression.action === "next-beat" ? `Start 60-second beat ${focusProgression.nextBeat} drill` : `Repeat 60-second drill at ${focusProgression.nextBpm} BPM`}</button></div>}{transition && <div className="trainer-transition-feedback"><h4>Groove → fill → return</h4><p>Groove: {transition.groove} · Fill: {transition.fill} · Return to beat one after the fill: {transition.landing}</p></div>}{articulationNotes.map(note => <p key={note}>{note}</p>)}{midiArticulationSummary && <p>MIDI articulation details: {midiArticulationSummary}.</p>}{round.hits?.some(hit => hit.articulation === 'buzz') && <p>Buzz gestures: {round.hits.filter(hit => hit.articulation === 'buzz' && (hit.sustainMs ?? 0) >= 60).length} sustained for at least 60 ms. Keep the buzz continuous through the 180 ms gesture window.</p>}{phase === "complete" && tempoLadderMessage && <p role="status">{tempoLadderMessage}</p>}{round.result ? <><p><strong>{round.result.score} score · {round.result.accuracy}% accuracy</strong><br />{round.result.great} Great · {round.result.good} Good · {round.result.miss} Miss · {round.result.extra} Extra</p>{limbFeedback && <div className="trainer-limb-feedback"><h4>Hands and feet</h4>{(["hands", "feet"] as const).map((limb) => { const item = limbFeedback[limb]; return <span key={limb}><strong>{limb === "hands" ? "Hands" : "Feet"}</strong> {item.onTime}/{item.total} on time{item.total ? ` · ${item.misses} missed` : ""}{item.extras ? ` · ${item.extras} extra` : ""}</span>; })}</div>}<TimingOffsetChart hits={round.hits ?? []} /><TrainerTimingBreakdown hits={round.hits ?? []} /><TrainerBarBreakdown hits={round.hits ?? []} pattern={pattern} hasDynamicsTargets={hasDynamicsTargets} disabled={settingsLocked} onPracticeBar={practiceWeakBar} onPracticeBarVoice={practiceWeakBar} />{voiceTiming.length > 0 && <div className="trainer-voice-feedback"><h4>Timing by drum voice</h4>{voiceTiming.map((item) => <div className="trainer-voice-row" key={item.instrument}><strong>{item.instrument}</strong><div className="timing-offset-track" role="img" aria-label={`${item.instrument} average timing ${item.averageOffsetMs} milliseconds ${item.averageOffsetMs > 0 ? "late" : item.averageOffsetMs < 0 ? "early" : "on time"}`}><i style={{ left: `${Math.max(2, Math.min(98, 50 + item.averageOffsetMs / 2))}%` }} /></div><span>{item.averageOffsetMs > 0 ? "+" : ""}{item.averageOffsetMs} ms avg · {item.averageAbsoluteOffsetMs} ms typical distance · {item.great + item.good}/{item.total} on time{item.miss ? ` · ${item.miss} missed` : ""}</span></div>)}</div>}{(round.source === "midi" || round.source === "audio-timing" || round.source === "audio-voices") && velocityFeedback && <div className="trainer-dynamics-feedback"><h4>{dynamicsPractice ? "Dynamics target check" : "Strike-strength feedback"}</h4><p>Average {round.source.startsWith("audio-") ? "estimated strength" : "MIDI velocity"}: marked accents <strong>{velocityFeedback.accentAverage ?? "—"}</strong> · {dynamicsPractice ? "unaccented snare taps" : "other hits"} <strong>{velocityFeedback.otherAverage ?? "—"}</strong>.</p><p>{dynamicsPractice ? "Aim for accents at 85+ and ghost-note snare taps below 55." : "Aim for accents at 85+ and keep softer notes between 35 and 78."} {velocityFeedback.message}</p></div>}</> : <p><strong>{round.ratings.filter((rating) => rating === "clean").length} clean</strong> · {round.ratings.filter((rating) => rating === "needsWork").length} needs work · {round.ratings.filter((rating) => rating === "missed").length} missed</p>}</div>}
+        {round && <div className="trainer-result"><h3>Round recap</h3>{round.result && round.hits?.some(hit => Number.isFinite(hit.atMs)) && <TrainerPerformanceMidiExport round={round} pattern={roundSourcePattern} onSaveGroove={roundSourcePattern ? importTrainerPattern : undefined} />}{round.result && <TrainerRoundExplanation round={round} pattern={pattern} />}{round.result && <TrainerNextDrill round={round} rounds={roundsWithCurrent} pattern={pattern} disabled={settingsLocked} onIsolateVoice={setupNextVoiceDrill} onChangeTempo={setupNextTempoDrill} />}{round.durationSeconds && <p>Timed practice · {round.durationSeconds} seconds of playing time.</p>}{challenge && challenge.patterns.some(item => item.id === round.patternId) && round.durationSeconds === challenge.durationSeconds && round.result && !round.inputClipped && !round.uncertainDetections && <p>{round.result.accuracy >= challenge.targetAccuracy ? 'Challenge target met' : 'Keep practising toward the challenge target'} · {round.result.accuracy}% / {challenge.targetAccuracy}% using {round.source}.</p>}{Boolean(round.uncertainDetections || round.inputClipped) && <p role="status">Input quality affected this round: {round.uncertainDetections ?? 0} uncertain detections{round.inputClipped ? ", clipping detected" : ""}. Recheck calibration before comparing this score. This round is excluded from comparable trends.</p>}{coaching && <div className="trainer-next-action"><strong>Next practice focus</strong><p>{coaching.text}</p><p>Isolate {coaching.instrument} on this beat and repeat it for one minute at {coaching.bpm} BPM.</p><button type="button" disabled={settingsLocked} onClick={startCoachingDrill}>Start a 60-second {coaching.instrument} drill</button></div>}{focusProgression && round.focusedDrill && coachingSourceRound && <div className="trainer-focus-progression" aria-live="polite"><h4>Focus drill progress</h4><p>Beat {round.focusedDrill.beat} accuracy: {focusProgression.baselineAccuracy}% in the source round → {focusProgression.drillAccuracy}% in the drill. Typical timing: {focusProgression.baselineTimingMs === null ? "not available" : `${focusProgression.baselineTimingMs} ms`} → {focusProgression.drillTimingMs === null ? "not available" : `${focusProgression.drillTimingMs} ms`}.</p><p>{focusProgression.message}</p><button type="button" className="button-secondary" disabled={settingsLocked} onClick={() => startFocusedDrill(round.focusedDrill!.instrument, focusProgression.nextBeat, focusProgression.nextBpm, coachingSourceRound.id, round.focusedDrill!.sourcePatternId ?? phrase.id)}>{focusProgression.action === "next-beat" ? `Start 60-second beat ${focusProgression.nextBeat} drill` : `Repeat 60-second drill at ${focusProgression.nextBpm} BPM`}</button></div>}{transition && <div className="trainer-transition-feedback"><h4>Groove → fill → return</h4><p>Groove: {transition.groove} · Fill: {transition.fill} · Return to beat one after the fill: {transition.landing}</p></div>}{articulationNotes.map(note => <p key={note}>{note}</p>)}{midiArticulationSummary && <p>MIDI articulation details: {midiArticulationSummary}.</p>}{round.hits?.some(hit => hit.articulation === 'buzz') && <p>Buzz gestures: {round.hits.filter(hit => hit.articulation === 'buzz' && (hit.sustainMs ?? 0) >= 60).length} sustained for at least 60 ms. Keep the buzz continuous through the 180 ms gesture window.</p>}{phase === "complete" && tempoLadderMessage && <p role="status">{tempoLadderMessage}</p>}{round.result ? <><p><strong>{round.result.score} score · {round.result.accuracy}% accuracy</strong><br />{round.result.great} Great · {round.result.good} Good · {round.result.miss} Miss · {round.result.extra} Extra</p>{limbFeedback && <div className="trainer-limb-feedback"><h4>Hands and feet</h4>{(["hands", "feet"] as const).map((limb) => { const item = limbFeedback[limb]; return <span key={limb}><strong>{limb === "hands" ? "Hands" : "Feet"}</strong> {item.onTime}/{item.total} on time{item.total ? ` · ${item.misses} missed` : ""}{item.extras ? ` · ${item.extras} extra` : ""}</span>; })}</div>}<TimingOffsetChart hits={round.hits ?? []} /><TrainerTimingBreakdown hits={round.hits ?? []} /><TrainerBarBreakdown hits={round.hits ?? []} pattern={pattern} hasDynamicsTargets={hasDynamicsTargets} disabled={settingsLocked} onPracticeBar={practiceWeakBar} onPracticeBarVoice={practiceWeakBar} />{voiceTiming.length > 0 && <div className="trainer-voice-feedback"><h4>Timing by drum voice</h4>{voiceTiming.map((item) => <div className="trainer-voice-row" key={item.instrument}><strong>{item.instrument}</strong><div className="timing-offset-track" role="img" aria-label={`${item.instrument} average timing ${item.averageOffsetMs} milliseconds ${item.averageOffsetMs > 0 ? "late" : item.averageOffsetMs < 0 ? "early" : "on time"}`}><i style={{ left: `${Math.max(2, Math.min(98, 50 + item.averageOffsetMs / 2))}%` }} /></div><span>{item.averageOffsetMs > 0 ? "+" : ""}{item.averageOffsetMs} ms avg · {item.averageAbsoluteOffsetMs} ms typical distance · {item.great + item.good}/{item.total} on time{item.miss ? ` · ${item.miss} missed` : ""}</span></div>)}</div>}{(round.source === "midi" || round.source === "audio-timing" || round.source === "audio-voices") && velocityFeedback && <div className="trainer-dynamics-feedback"><h4>{dynamicsPractice ? "Dynamics target check" : "Strike-strength feedback"}</h4><p>Average {round.source.startsWith("audio-") ? "estimated strength" : "MIDI velocity"}: marked accents <strong>{velocityFeedback.accentAverage ?? "—"}</strong> · {dynamicsPractice ? "unaccented snare taps" : "other hits"} <strong>{velocityFeedback.otherAverage ?? "—"}</strong>.</p><p>{dynamicsPractice ? "Aim for accents at 85+ and ghost-note snare taps below 55." : "Aim for accents at 85+ and keep softer notes between 35 and 78."} {velocityFeedback.message}</p></div>}</> : <p><strong>{round.ratings.filter((rating) => rating === "clean").length} clean</strong> · {round.ratings.filter((rating) => rating === "needsWork").length} needs work · {round.ratings.filter((rating) => rating === "missed").length} missed</p>}</div>}
         {round && trainerRudimentIds.has(round.patternId) && round.mode === "scored" && round.rudimentHandCheck && <TrainerRudimentTechniqueBreakdown hits={round.hits ?? []} />}
         {round?.backingChallenge && <p className="trainer-session-status" role="status">Play-along challenge · {round.backingChallenge} backing was synchronized to this {round.bpm} BPM round. <Link href={buildPlayAlongHref(round.patternName, round.bpm, round.backingChallenge)}>Open the matching Play-Along Studio setup</Link>.</p>}
         {formTransitions.length > 0 && <div className="trainer-transition-feedback"><h4>Song-form transitions</h4><p>Timing by bar is available below. These summaries compare the groove before each marked fill, the fill bar, and the landing groove after it.</p><ul>{formTransitions.map(item => <li key={item.fillBar}>Fill in bar {item.fillBar} · groove before: {item.grooveBefore} · fill: {item.fill} · landing: {item.landing}</li>)}</ul></div>}
@@ -2120,7 +2216,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
       {transition && <section className="trainer-transition-return"><h4>First groove bar after the fill</h4><p>Return-bar accuracy: {transition.returnGroove} · Beat-one landing: {transition.landing}</p></section>}
       <DrumKitCanvas ref={kitRef} compact interactive={false} label="Trainer drum kit animation" />
       <section className="card trainer-device" aria-label="Device setup"><span className="eyebrow">Input setup</span><h2>Connect your kit.</h2>
-        {source === "midi" && trainerMode === "scored" && <><label className="trainer-midi-articulation-focus">Score a kit articulation<select value={midiArticulationFocus} disabled={settingsLocked} onChange={event => setMidiArticulationFocus(event.target.value as MidiArticulation | "")}><option value="">Match drum voice only</option>{MIDI_ARTICULATION_PRACTICE_OPTIONS.map(option => <option key={option.value} value={option.value} disabled={!trainingPhrase.hits.some(hit => hit.instrument === option.instrument)}>{option.label}</option>)}</select></label><small>When selected, the score marks that articulation on its drum-staff notes. Only MIDI hits are checked for the marked articulation.</small><button className="button-secondary" onClick={() => void connectMidi()}>Connect USB MIDI</button><p>{midiInputs.length ? midiInputs.map((item) => item.name).join(", ") : "No MIDI input connected."}</p><TrainerMidiSetup profileKey={midiMapKey} lastMidiNote={lastMidiNote} lastMidiChannel={lastMidiChannel} lastMidiHand={lastMidiHand} lastMidiVelocity={lastMidiVelocity} lastMidiNoteVersion={lastMidiNoteVersion} connected={midiInputs.length > 0} midiMap={midiMap} midiArticulations={midiArticulations} midiVelocityRanges={midiProfile.midiVelocityRanges ?? {}} midiHands={midiHands} midiHandChannels={midiHandChannels} disabled={settingsLocked} onMapNote={(note, voice) => updateProfile(midiMapKey, profile => ({ ...profile, midiMap: { ...profile.midiMap, [note]: voice } }))} onMapArticulation={(note, articulation) => updateProfile(midiMapKey, profile => ({ ...profile, midiArticulations: { ...profile.midiArticulations, [note]: articulation } }))} onMapVelocityRange={(note, range) => updateProfile(midiMapKey, profile => { const midiVelocityRanges = { ...profile.midiVelocityRanges }; if (range) midiVelocityRanges[note] = range; else delete midiVelocityRanges[note]; return { ...profile, midiVelocityRanges }; })} onMapHand={(note, hand) => updateProfile(midiMapKey, profile => ({ ...profile, midiHands: { ...(profile.midiHands ?? {}), [note]: hand } }))} onMapHandChannels={channels => updateProfile(midiMapKey, profile => ({ ...profile, midiHandChannels: channels }))} onApply={(nextMap, nextArticulations, nextVelocityRanges, nextHands, nextHandChannels) => updateProfile(midiMapKey, profile => ({ ...profile, midiMap: { ...nextMap }, midiArticulations: { ...nextArticulations }, midiVelocityRanges: { ...nextVelocityRanges }, midiHands: { ...nextHands }, midiHandChannels: { ...nextHandChannels } }))} /></>}
+        {source === "midi" && trainerMode === "scored" && <><label className="trainer-midi-articulation-focus">Score a kit articulation<select value={midiArticulationFocus} disabled={settingsLocked} onChange={event => setMidiArticulationFocus(event.target.value as MidiArticulation | "")}><option value="">Match drum voice only</option>{MIDI_ARTICULATION_PRACTICE_OPTIONS.map(option => <option key={option.value} value={option.value} disabled={!trainingPhrase.hits.some(hit => hit.instrument === option.instrument)}>{option.label}</option>)}</select></label><small>When selected, the score marks that articulation on its drum-staff notes. Only MIDI hits are checked for the marked articulation.</small><button className="button-secondary" onClick={() => void connectMidi()}>Connect USB MIDI</button><p>{midiInputs.length ? midiInputs.map((item) => item.name).join(", ") : "No MIDI input connected."}</p>{midiOutputs.length > 0 && <label>Trainer MIDI output<select value={midiOutputId} disabled={settingsLocked} onChange={event => { midiOutputIdRef.current = event.target.value; setMidiOutputId(event.target.value); scheduledMidiRef.current.clear(); }}>{midiOutputs.map(output => <option key={output.id} value={output.id}>{output.name}</option>)}</select><small>Send the score guide and metronome to this device on MIDI channel 10.</small></label>}<TrainerMidiSetup profileKey={midiMapKey} lastMidiNote={lastMidiNote} lastMidiChannel={lastMidiChannel} lastMidiHand={lastMidiHand} lastMidiVelocity={lastMidiVelocity} lastMidiNoteVersion={lastMidiNoteVersion} connected={midiInputs.length > 0} midiMap={midiMap} midiArticulations={midiArticulations} midiVelocityRanges={midiProfile.midiVelocityRanges ?? {}} midiHands={midiHands} midiHandChannels={midiHandChannels} disabled={settingsLocked} onMapNote={(note, voice) => updateProfile(midiMapKey, profile => ({ ...profile, midiMap: { ...profile.midiMap, [note]: voice } }))} onMapArticulation={(note, articulation) => updateProfile(midiMapKey, profile => ({ ...profile, midiArticulations: { ...profile.midiArticulations, [note]: articulation } }))} onMapVelocityRange={(note, range) => updateProfile(midiMapKey, profile => { const midiVelocityRanges = { ...profile.midiVelocityRanges }; if (range) midiVelocityRanges[note] = range; else delete midiVelocityRanges[note]; return { ...profile, midiVelocityRanges }; })} onMapHand={(note, hand) => updateProfile(midiMapKey, profile => ({ ...profile, midiHands: { ...(profile.midiHands ?? {}), [note]: hand } }))} onMapHandChannels={channels => updateProfile(midiMapKey, profile => ({ ...profile, midiHandChannels: channels }))} onApply={(nextMap, nextArticulations, nextVelocityRanges, nextHands, nextHandChannels) => updateProfile(midiMapKey, profile => ({ ...profile, midiMap: { ...nextMap }, midiArticulations: { ...nextArticulations }, midiVelocityRanges: { ...nextVelocityRanges }, midiHands: { ...nextHands }, midiHandChannels: { ...nextHandChannels } }))} /></>}
         {(source === "audio-timing" || source === "audio-voices") && trainerMode === "scored" && <><p>Connect a microphone or electronic kit line out. Voice recognition uses device-specific calibration samples.</p><div className="transport"><button className="button-secondary" onClick={() => void connectAudio()} disabled={settingsLocked}>Connect audio input</button><button className="button-secondary" onClick={stopAudioInput} disabled={!audioConnected || settingsLocked}>Disconnect</button></div>{audioDevices.length > 1 && <label>Input device<select value={deviceId} disabled={settingsLocked} onChange={(event) => { stopAudioInput(); setDeviceId(event.target.value); }}><option value="">System default</option>{audioDevices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}<label>Detection threshold {Math.round(audioThreshold * 100)}%<input type="range" min="0.03" max="0.4" step="0.01" value={audioThreshold} disabled={settingsLocked} onChange={(event) => { const value = Number(event.target.value); audioThresholdRef.current = value; setAudioThreshold(value); }} /></label>{source === "audio-timing" && <label>Target voice<select value={audioVoice} disabled={settingsLocked} onChange={(event) => { const value = event.target.value as Instrument; audioVoiceRef.current = value; setAudioVoice(value); }}>{AUDIO_VOICES.map((voice) => <option key={voice} value={voice}>{voice}</option>)}</select></label>}<meter min="0" max="100" value={audioLevel} aria-label="Relative audio input level" /><div className="trainer-audio-diagnostic">{audioClipping && <strong className="trainer-clipping-warning" role="alert">CLIPPING · lower input gain or move the mic farther away</strong>}<p role="status">{audioGuide}</p>{audioClipping && <button type="button" disabled={settingsLocked} onClick={() => { clippingStreakRef.current = 0; setAudioClipping(false); }}>Clear clipping warning after adjusting gain</button>}<small>Input level: {audioLevel}/100 · recent peak: {audioPeak}%{noiseFloor === null ? "" : ` · room noise: ${noiseFloor}/100`}</small><button type="button" className="button-secondary" onClick={measureBackgroundNoise} disabled={!audioConnected || measuringNoise || settingsLocked}>{measuringNoise ? "Measuring… keep quiet" : "Measure background noise"}</button></div><div className="trainer-preflight"><strong>Audio preflight</strong><p>Check that a strike reaches the input, latency is calibrated, voice recognition is ready, and the guide stays out of the microphone.</p><button type="button" className="button-secondary" disabled={!audioConnected} onClick={() => { const next = !preflightRequested; preflightRequestedRef.current = next; setPreflightRequested(next); setPreflightSignalSeen(false); setPreflightMessage(next ? "Strike one drum to check the input signal." : "Signal check stopped."); }}>{preflightRequested ? "Stop signal check" : "Run strike signal check"}</button><ul><li>{preflightSignalSeen ? "Ready" : "Check"} · Input signal {preflightSignalSeen ? "reached the Trainer" : "strike once to verify"}</li><li>{activeProfile.latencyCalibrated ? "Ready" : "Check"} · Input latency {activeProfile.latencyCalibrated ? `${activeProfile.latencyMs} ms saved for this device` : "run latency calibration or set a correction"}</li><li>{audioVoiceReady ? "Ready" : "Check"} · {source === "audio-voices" ? "Voice templates and latest recognition confidence" : `Target voice set to ${audioVoice}`}</li><li>{!guideLeakCheckNeeded || guideLeakTestResult === "clear" || guideHeadphonesConfirmed ? "Ready" : guideLeakTestResult === "detected" ? "Detected" : "Check"} · Guide audio leakage</li></ul>{guideLeakCheckNeeded && <button type="button" className="button-secondary" disabled={!audioConnected || settingsLocked} onClick={() => void runGuideLeakCheck()}>Check guide bleed through microphone</button>}{guideLeakCheckNeeded && <label><input type="checkbox" checked={guideHeadphonesConfirmed} onChange={event => setGuideHeadphonesConfirmed(event.target.checked)} /> I use headphones or have muted the guide near this microphone</label>}<p role="status">{preflightMessage || (audioPreflightReady ? "Input is ready for this practice setup." : "Resolve the checks above for more reliable scoring. You can start a round while you adjust them.")}</p></div>{source === "audio-voices" && <div id="trainer-audio-calibration" className="trainer-calibration"><p>Calibrated voices for this input: {Object.keys(activeProfile.audioTemplates).length} of 5. Calibrate each drum voice for reliable classification.</p><label>Calibrate voice<select value={calibrationVoice} disabled={settingsLocked || audioDynamicsCalibrationHits > 0} onChange={(event) => setCalibrationVoice(event.target.value as Instrument)}>{AUDIO_VOICES.map((voice) => <option key={voice} value={voice}>{voice}</option>)}</select></label><button type="button" className="button-secondary" onClick={beginAudioCalibration} disabled={!audioConnected || audioCalibrationHits > 0 || audioDynamicsCalibrationHits > 0 || settingsLocked}>Calibrate next five hits</button>{audioCalibrationHits > 0 && <p>Captured {audioCalibrationHits} of 5 hits for {calibrationVoice}.</p>}</div>}{hasDynamicsTargets && <div className="trainer-calibration"><p>Audio dynamics for {audioDynamicsVoice}: {audioDynamicsLevels?.ghostRms ? "ghost taps calibrated" : "ghost taps not calibrated"} · {audioDynamicsLevels?.accentRms ? "accents calibrated" : "accents not calibrated"}. Measure room noise, then capture five hits at each level.</p><div className="transport"><button type="button" className="button-secondary" onClick={() => beginAudioDynamicsCalibration("ghost")} disabled={!audioConnected || settingsLocked || audioCalibrationHits > 0 || audioDynamicsCalibrationHits > 0}>Calibrate ghost taps</button><button type="button" className="button-secondary" onClick={() => beginAudioDynamicsCalibration("accent")} disabled={!audioConnected || settingsLocked || audioCalibrationHits > 0 || audioDynamicsCalibrationHits > 0 || !audioDynamicsLevels?.ghostRms}>Calibrate accents</button></div>{audioDynamicsCalibrationHits > 0 && <p>Captured {audioDynamicsCalibrationHits} of 5 {audioDynamicsKind} taps.</p>}<small>Strength feedback uses the calibrated voice profile and reports uncertain levels as unscored.</small></div>}</>}
         {trainerMode === "scored" && <><label>Input latency correction <strong>{activeProfile.latencyMs} ms</strong><input type="range" min="-200" max="200" step="5" value={activeProfile.latencyMs} onChange={(event) => { const value = Number(event.target.value); latencyRef.current = value; updateProfile(profileKey, (profile) => ({ ...profile, latencyMs: value, latencyCalibrated: true })); }} /></label><button type="button" className="button-secondary" onClick={startLatencyCalibration} disabled={settingsLocked}>Calibrate input latency</button>{latencyMessage && <p>{latencyMessage}</p>}</>}
         {trainerMode === "scored" && source.startsWith("audio-") && <div className="trainer-input-confidence"><strong>Input confidence</strong><TrainerCalibrationConfidence source={source} confidence={audioConfidence} calibratedVoices={Object.keys(activeProfile.audioTemplates).length} overlappingTemplates={overlappingTemplates} uncertainDetections={uncertainHits} />{source === "audio-voices" ? <><p>{Object.keys(activeProfile.audioTemplates).length}/5 voices calibrated. Compare voices one at a time; voice classification is only as dependable as the current input and calibration.</p><TrainerVoiceDetectionScorecard observations={audioVoiceObservations.filter(item => item.profileKey === profileKey)} />{audioMatches.length > 0 && <small>Latest match ranking: {audioMatches.map(item => `${item.instrument} ${Math.round(item.similarity * 100)}%`).join(" · ")}</small>}{confusingPair && <div className="trainer-audio-confusion" role="status"><p>These sounds are close: {confusingPair[0].instrument} {Math.round(confusingPair[0].similarity * 100)}% and {confusingPair[1].instrument} {Math.round(confusingPair[1].similarity * 100)}%. Calibrate them separately with a clean pause between strikes.</p><button type="button" className="button-secondary" disabled={!audioConnected || audioCalibrationHits > 0 || audioDynamicsCalibrationHits > 0 || settingsLocked} onClick={() => beginAudioCalibration(confusingPair[1].instrument)}>Recalibrate {confusingPair[1].instrument}</button></div>}</> : <p>Timing target: {audioVoice}. Voice similarity is diagnostic only in this mode.</p>}</div>}<p role="status">{deviceMessage}</p>
@@ -2146,6 +2242,7 @@ function getSetlistPatterns(setlist: Setlist, songs: ReturnType<typeof allSongs>
 }
 
 function getPatternBarCount(pattern: PracticePattern) {
+  if (pattern.trainerMeasures?.length) return pattern.trainerMeasures.length;
   if (pattern.id.startsWith('phrase:')) return Number(pattern.id.split(':').at(-1)) || 1;
   const explicitBars = "meter" in pattern && typeof pattern.meter === "string" ? pattern.meter.match(/^(\d+)\s+bars?\b/i) : null;
   return explicitBars ? Math.max(1, Number(explicitBars[1])) : 1;
@@ -2157,15 +2254,18 @@ function buildPlayAlongHref(name: string, bpm: number, style: TrainerBackingStyl
 }
 
 function getStepCountParts(pattern: PracticePattern, step: number) {
-  const stepsPerBeat = pattern.subdivision / 4;
-  const cellsPerBar = pattern.beats * stepsPerBeat / getPatternBarCount(pattern);
-  const positionInBar = step % cellsPerBar;
-  const beat = Math.floor(positionInBar / stepsPerBeat) + 1;
-  const withinBeat = Math.floor(positionInBar % stepsPerBeat);
-  const suffix = pattern.subdivision === 8 ? ["", "&"][withinBeat]
-    : pattern.subdivision === 12 ? ["", "trip", "let"][withinBeat]
-      : pattern.subdivision === 16 ? ["", "e", "&", "a"][withinBeat] : "";
-  return { beat, suffix: suffix ?? "" };
+  const measure = trainerMeasuresForPattern(pattern, pattern.defaultBpm).find(item => step >= item.startStep && step < item.startStep + item.stepCount);
+  const signature = measure?.meter.match(/(\d+)\s*\/\s*(\d+)/);
+  const numerator = Number(signature?.[1] ?? 4), denominator = Number(signature?.[2] ?? 4);
+  const pulseSteps = denominator === 8 && numerator % 3 === 0 ? pattern.subdivision * 3 / 8 : pattern.subdivision / denominator;
+  const local = step - (measure?.startStep ?? 0);
+  const beat = Math.floor(local / pulseSteps) + 1;
+  const withinBeat = Math.round(local % pulseSteps);
+  const suffixes = pulseSteps <= 1 ? [""]
+    : pulseSteps <= 2 ? ["", "&"]
+      : pulseSteps <= 3 ? ["", "trip", "let"]
+        : pulseSteps <= 4 ? ["", "e", "&", "a"] : ["", "ta", "ka", "di", "mi"];
+  return { beat, suffix: suffixes[withinBeat] ?? "" };
 }
 
 function getStepCountLabel(pattern: PracticePattern, step: number) {

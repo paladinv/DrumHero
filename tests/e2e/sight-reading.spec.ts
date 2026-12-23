@@ -10,7 +10,7 @@ test.describe('sight reading', () => {
     await page.getByLabel('Play target drums during the attempt (assisted)').check();
     await expect(page.getByLabel('Play target drums during the attempt (assisted)')).toBeChecked();
     await page.getByRole('button',{name:'Start sight reading',exact:true}).click();
-    await expect(page.locator('svg[aria-hidden="true"] line')).toBeVisible();
+    await expect(page.getByRole('button',{name:'Cancel attempt',exact:true})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Before seeing your score'})).toBeVisible({timeout:10000});
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('drum-hero:sight-reading:v1')!).attempts[0]);
     expect(saved).toMatchObject({classification:'assisted',targetPlayback:true});
@@ -25,14 +25,14 @@ test.describe('sight reading', () => {
     await page.getByLabel('Tempo (quarter-note BPM)').fill('200');
     await page.getByRole('combobox',{name:'Bars',exact:true}).selectOption('1');
     await page.getByLabel('Play target drums during the attempt (assisted)').uncheck();
-    await expect(page.getByRole('img',{name:/Percussion staff/})).toHaveCount(0);
+    await expect(page.getByRole('img',{name:/drum notation for/})).toHaveCount(0);
     await page.getByRole('button',{name:'Start sight reading',exact:true}).click();
     await expect(page.getByText(/Silent preview/)).toBeVisible();
-    await expect(page.getByRole('img',{name:/Percussion staff/})).toBeVisible();
+    await expect(page.getByRole('img',{name:/drum notation for/})).toBeVisible();
     await expect(page.getByRole('button',{name:'Play reference',exact:true})).toHaveCount(0);
     await expect(page.getByText('Play the notation',{exact:true})).toBeVisible({timeout:16000});
     await page.keyboard.press('f');
-    await page.getByRole('button',{name:'Snare F',exact:true}).dispatchEvent('pointerdown');
+    await page.getByRole('button',{name:/Snare drum pad/}).dispatchEvent('pointerdown');
     await expect(page.getByRole('heading',{name:'Before seeing your score'})).toBeFocused({timeout:8000});
     await page.getByRole('button',{name:'Skip',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Sight-reading results'})).toBeFocused();
@@ -76,7 +76,7 @@ test.describe('sight reading', () => {
     await page.getByRole('combobox',{name:'Count-in bars'}).selectOption('0');
     await page.getByRole('button',{name:'Start sight reading',exact:true}).click();
     await expect(page.getByText('Play the notation',{exact:true})).toBeVisible();
-    await expect(page.getByRole('img',{name:/Percussion staff/})).toBeVisible();
+    await expect(page.getByRole('img',{name:/drum notation for/})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Before seeing your score'})).toBeVisible({timeout:10000});
     await page.getByRole('button',{name:'Skip',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Sight-reading results'})).toBeVisible();
@@ -86,12 +86,13 @@ test.describe('sight reading', () => {
   test('selected MIDI input loss cancels without a reading result', async ({page}) => {
     await page.addInitScript(() => {
       const input = {id:'test-kit',name:'Test kit',state:'connected',onmidimessage:null};
-      const access = {inputs:new Map([['test-kit',input]]),onstatechange:null as null | (()=>void)};
+      const access = {inputs:new Map([['test-kit',input]]),outputs:new Map(),onstatechange:null as null | (()=>void)};
       Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>access,configurable:true});
       Object.assign(window,{disconnectReadingMidi:()=>{input.state='disconnected';access.inputs.clear();access.onstatechange?.();}});
     });
     await page.goto('/sight-reading');
     await page.getByRole('combobox',{name:'Input',exact:true}).first().selectOption('midi');
+    await page.getByText('Advanced exercise settings',{exact:true}).click();
     await page.getByRole('button',{name:'Connect MIDI',exact:true}).click();
     await expect(page.getByRole('combobox',{name:'MIDI device'})).toHaveValue('test-kit');
     await page.getByRole('button',{name:'Start sight reading',exact:true}).click();
@@ -103,12 +104,13 @@ test.describe('sight reading', () => {
   test('MIDI pad learning assigns the selected voice and calibration controls are available', async ({page}) => {
     await page.addInitScript(() => {
       const input = {id:'learn-kit',name:'Learn kit',state:'connected',onmidimessage:null as null | ((event:{data:Uint8Array;timeStamp:number})=>void)};
-      const access = {inputs:new Map([['learn-kit',input]]),onstatechange:null as null | (()=>void)};
+      const access = {inputs:new Map([['learn-kit',input]]),outputs:new Map(),onstatechange:null as null | (()=>void)};
       Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>access,configurable:true});
       Object.assign(window,{sendReadingMidi:(note:number)=>input.onmidimessage?.({data:new Uint8Array([0x90,note,100]),timeStamp:performance.now()})});
     });
     await page.goto('/sight-reading');
     await page.getByRole('combobox',{name:'Input',exact:true}).first().selectOption('midi');
+    await page.getByText('Advanced exercise settings',{exact:true}).click();
     await page.getByRole('button',{name:'Connect MIDI',exact:true}).click();
     await page.getByRole('button',{name:'Learn kick pad'}).click();
     await page.evaluate(()=>{(window as unknown as {sendReadingMidi:(note:number)=>void}).sendReadingMidi(52);});
@@ -124,11 +126,11 @@ test.describe('sight reading', () => {
       for (const triplets of meter==='7/8'?[false]:[false,true]) {
         if(meter!=='7/8') await page.getByLabel('Triplets',{exact:true}).setChecked(triplets);
         await page.getByRole('button',{name:'Start sight reading',exact:true}).click();
-        await expect(page.getByRole('img',{name:/Percussion staff/})).toBeVisible();
+        await expect(page.getByRole('img',{name:/drum notation for/})).toBeVisible();
         await page.screenshot({path:testInfo.outputPath(`notation-${meter.replace('/','-')}-${triplets}.png`),fullPage:true});
         await page.getByRole('button',{name:'Cancel attempt',exact:true}).click();
         await page.getByRole('button',{name:'New exercise',exact:true}).click();
-        await expect(page.getByRole('img',{name:/Percussion staff/})).toHaveCount(0);
+        await expect(page.getByRole('img',{name:/drum notation for/})).toHaveCount(0);
       }
     }
   });
@@ -139,6 +141,7 @@ test.describe('sight reading', () => {
       localStorage.setItem('drum-hero:sight-reading:v1',JSON.stringify({version:1,attempts}));
     });
     await page.goto('/sight-reading');
+    await page.getByRole('combobox',{name:'Bars',exact:true}).selectOption('2');
     await page.getByRole('button',{name:'Use suggested tempo',exact:true}).click();
     await expect(page.getByLabel('Tempo (quarter-note BPM)')).toHaveValue('85');
     await expect(page.getByRole('img',{name:/Recent first-reading accuracy/})).toBeVisible();
@@ -151,14 +154,16 @@ test.describe('sight reading', () => {
     await page.getByText('Teacher assignment and student result').click();
     await page.getByLabel('Assignment or student result code').fill(code);
     await page.getByRole('button',{name:'Load assignment / review result'}).click();
+    await page.getByText('Advanced exercise settings',{exact:true}).click();
     await expect(page.getByRole('combobox',{name:'Level',exact:true}).first()).toHaveValue('Advanced');
-    await expect(page.getByRole('combobox',{name:'Meter',exact:true}).first()).toHaveValue('5/4');
+    const exerciseSettings=page.locator('details').filter({has:page.getByText('Advanced exercise settings',{exact:true})}).first();
+    await expect(exerciseSettings.getByRole('combobox',{name:'Meter',exact:true})).toHaveValue('5/4');
     await expect(page.getByRole('combobox',{name:'Rhythm focus',exact:true})).toHaveValue('sixteenths');
     await expect(page.getByRole('combobox',{name:'Voice focus',exact:true})).toHaveValue('tom');
     await expect(page.getByRole('combobox',{name:'Groove and phrase'})).toHaveValue('fill');
     await expect(page.getByText(/Odd meter study.*due 2026-10-31.*target 85%/)).toBeVisible();
     await page.getByRole('button',{name:'Print exercise'}).click();
-    await expect(page.getByRole('img',{name:/Percussion staff/})).toBeVisible();
+    await expect(page.getByRole('img',{name:/drum notation for/})).toBeVisible();
     await page.emulateMedia({media:'print'});
     await expect(page.locator('fieldset')).toBeHidden();
     await page.emulateMedia({media:'screen'});

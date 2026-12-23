@@ -1,7 +1,7 @@
 import { createCustomGrooveId } from "./custom-grooves";
 import { previewMidiImport, type MidiImportPreview } from "./song-builder-import";
 import { TRAINER_VOICES, type Groove, type TrainerVoice, type PatternHit, type PracticePattern, type RatedHit } from "./types";
-import type { TrainerRound } from "./trainer";
+import { roundDurationMs, trainerMeasuresForPattern, trainerPatternForTempoMap, trainerStepAtElapsedMs, trainerStepStartMs, type TrainerRound } from "./trainer";
 
 const DEFAULT_NOTE_MAP: Record<number, TrainerVoice | null> = {
   35: "kick", 36: "kick", 37: "rimshot", 38: "snare", 40: "snare",
@@ -94,16 +94,19 @@ function uint32(value: number) {
 
 export function trainerPatternMidi(pattern: PracticePattern, bpm: number) {
   const noteFor: Record<TrainerVoice, number> = { kick: 36, snare: 38, hihat: 42, openhat: 46, ride: 51, rimshot: 37, tomHigh: 50, tom: 47, tomLow: 43, crash: 49, cowbell: 56, shaker: 82, tambourine: 54 };
-  const safeBpm = Math.max(40, Math.min(220, Math.round(bpm)));
-  const micros = Math.round(60_000_000 / safeBpm);
-  const signature = "meter" in pattern && typeof pattern.meter === "string" ? meterInfo(pattern.meter).meter : "4/4";
-  const [numeratorText, denominatorText] = signature.split("/");
-  const numerator = Number(numeratorText) || 4;
-  const denominator = Number(denominatorText) || 4;
-  const exponent = Math.max(0, Math.round(Math.log2(denominator)));
+  const measures = trainerMeasuresForPattern(pattern, bpm);
   const encoder = new TextEncoder();
   const title = [...encoder.encode(pattern.name.slice(0, 100))];
   const events: Array<{ tick: number; priority: number; bytes: number[] }> = [];
+  measures.forEach(measure => {
+    const tick = Math.max(0, Math.round(measure.startStep * 480 * 4 / pattern.subdivision));
+    const micros = Math.round(60_000_000 / Math.max(40, Math.min(220, measure.bpm)));
+    const [numeratorText, denominatorText] = meterInfo(measure.meter).meter.split("/");
+    const numerator = Number(numeratorText), denominator = Number(denominatorText);
+    const exponent = Math.max(0, Math.round(Math.log2(denominator)));
+    events.push({ tick, priority: -2, bytes: [0xff, 0x51, 0x03, (micros >> 16) & 0xff, (micros >> 8) & 0xff, micros & 0xff] });
+    events.push({ tick, priority: -1, bytes: [0xff, 0x58, 0x04, numerator & 0xff, exponent, 24, 8] });
+  });
   pattern.hits.forEach(hit => {
     const tick = Math.max(0, Math.round(hit.step * 480 * 4 / pattern.subdivision));
     const velocity = Math.max(1, Math.min(127, Math.round(hit.velocityTarget ?? (hit.accent ? 112 : 86))));
@@ -112,11 +115,7 @@ export function trainerPatternMidi(pattern: PracticePattern, bpm: number) {
     events.push({ tick: tick + duration, priority: 0, bytes: [0x89, noteFor[hit.instrument], 0] });
   });
   events.sort((a, b) => a.tick - b.tick || a.priority - b.priority);
-  const track: number[] = [
-    0, 0xff, 0x03, ...variableLength(title.length), ...title,
-    0, 0xff, 0x51, 0x03, (micros >> 16) & 0xff, (micros >> 8) & 0xff, micros & 0xff,
-    0, 0xff, 0x58, 0x04, numerator & 0xff, exponent, 24, 8,
-  ];
+  const track: number[] = [0, 0xff, 0x03, ...variableLength(title.length), ...title];
   let previousTick = 0;
   for (const event of events) {
     track.push(...variableLength(event.tick - previousTick), ...event.bytes);
@@ -128,35 +127,78 @@ export function trainerPatternMidi(pattern: PracticePattern, bpm: number) {
   return new Blob([new Uint8Array(file)], { type: "audio/midi" });
 }
 
-const PERFORMANCE_NOTE: Record<TrainerVoice, number> = { kick: 36, snare: 38, hihat: 42, openhat: 46, ride: 51, rimshot: 37, tomHigh: 50, tom: 47, tomLow: 43, crash: 49, cowbell: 56, shaker: 82, tambourine: 54 };
+export const TRAINER_MIDI_NOTES: Record<TrainerVoice, number> = { kick: 36, snare: 38, hihat: 42, openhat: 46, ride: 51, rimshot: 37, tomHigh: 50, tom: 47, tomLow: 43, crash: 49, cowbell: 56, shaker: 82, tambourine: 54 };
 
 /** Export only strikes the player actually performed; missed targets stay in the recap, not the MIDI take. */
-export function trainerPerformanceMidi(round: TrainerRound) {
+export function trainerPerformanceMidi(round: TrainerRound, source?: PracticePattern) {
   const hits = (round.hits ?? []).filter((hit): hit is RatedHit & { atMs: number } => Number.isFinite(hit.atMs));
   if (!hits.length) throw new Error("This round has no timestamped played hits to export.");
   if (hits.length > 50_000) throw new Error("This performance is too large to export as one MIDI file.");
   const safeBpm = Math.max(40, Math.min(220, Math.round(round.bpm)));
-  const micros = Math.round(60_000_000 / safeBpm);
-  const [meterNumeratorText, meterDenominatorText] = meterInfo(round.meter ?? "4/4").meter.split("/");
-  const meterNumerator = Number(meterNumeratorText), meterDenominator = Number(meterDenominatorText);
-  const meterExponent = Math.max(0, Math.round(Math.log2(meterDenominator)));
-  const minAt = hits.reduce((minimum, hit) => Math.min(minimum, hit.atMs), 0);
   const events: Array<{ tick: number; priority: number; bytes: number[] }> = [];
-  hits.forEach(hit => {
-    const tick = Math.max(0, Math.round((hit.atMs - minAt) * safeBpm * 480 / 60_000));
-    const note = PERFORMANCE_NOTE[hit.instrument];
-    const velocity = Math.max(1, Math.min(127, Math.round(hit.velocity ?? (hit.accentTarget ? 108 : 82))));
-    const duration = Math.max(12, Math.round(55 * safeBpm * 480 / 60_000));
-    events.push({ tick, priority: 1, bytes: [0x99, note, velocity] });
-    events.push({ tick: tick + duration, priority: 0, bytes: [0x89, note, 0] });
-  });
+  const scorePattern = source ? trainerPatternForTempoMap(source, round.bpm, round.tempoMap) : null;
+  if (scorePattern) {
+    const measures = trainerMeasuresForPattern(scorePattern, round.bpm);
+    const patternDuration = Math.max(1, roundDurationMs(scorePattern, round.bpm));
+    const measureDurations = measures.map(measure => measure.stepCount * 60_000 / measure.bpm * 4 / scorePattern.subdivision);
+    const measureTickStarts: number[] = [];
+    let patternTicks = 0;
+    measures.forEach(measure => {
+      measureTickStarts.push(patternTicks);
+      patternTicks += Math.round(measure.stepCount * 480 * 4 / scorePattern.subdivision);
+    });
+    const measureStartMs = measures.map(measure => trainerStepStartMs(scorePattern, round.bpm, measure.startStep));
+    const maxAt = hits.reduce((maximum, hit) => Math.max(maximum, hit.atMs), 0);
+    const passCount = Math.min(2000, Math.max(1, Math.floor(Math.max(0, maxAt) / patternDuration) + 1));
+    for (let pass = 0; pass < passCount; pass += 1) {
+      measures.forEach((measure, index) => {
+        const tick = pass * patternTicks + measureTickStarts[index]!;
+        const micros = Math.round(60_000_000 / Math.max(40, Math.min(220, measure.bpm)));
+        const [numeratorText, denominatorText] = meterInfo(measure.meter).meter.split("/");
+        const numerator = Number(numeratorText), denominator = Number(denominatorText);
+        events.push({ tick, priority: -2, bytes: [0xff, 0x51, 0x03, (micros >> 16) & 0xff, (micros >> 8) & 0xff, micros & 0xff] });
+        events.push({ tick, priority: -1, bytes: [0xff, 0x58, 0x04, numerator & 0xff, Math.max(0, Math.round(Math.log2(denominator))), 24, 8] });
+      });
+    }
+    hits.forEach(hit => {
+      const elapsed = Math.max(0, hit.atMs);
+      const pass = Math.min(passCount - 1, Math.floor(elapsed / patternDuration));
+      const withinPattern = Math.max(0, Math.min(patternDuration - 1, elapsed - pass * patternDuration));
+      let measureIndex = measures.length - 1;
+      for (let index = 0; index < measures.length - 1; index += 1) {
+        if (withinPattern < measureStartMs[index + 1]!) { measureIndex = index; break; }
+      }
+      const measure = measures[measureIndex]!;
+      const localMs = Math.max(0, Math.min(measureDurations[measureIndex]! - 0.01, withinPattern - measureStartMs[measureIndex]!));
+      const tick = Math.max(0, Math.round(pass * patternTicks + measureTickStarts[measureIndex]! + localMs * measure.bpm * 480 / 60_000));
+      const velocity = Math.max(1, Math.min(127, Math.round(hit.velocity ?? (hit.accentTarget ? 108 : 82))));
+      const duration = Math.max(12, Math.round(55 * measure.bpm * 480 / 60_000));
+      const note = TRAINER_MIDI_NOTES[hit.instrument];
+      events.push({ tick, priority: 1, bytes: [0x99, note, velocity] });
+      events.push({ tick: tick + duration, priority: 0, bytes: [0x89, note, 0] });
+    });
+  } else {
+    const micros = Math.round(60_000_000 / safeBpm);
+    const [meterNumeratorText, meterDenominatorText] = meterInfo(round.meter ?? "4/4").meter.split("/");
+    const meterNumerator = Number(meterNumeratorText), meterDenominator = Number(meterDenominatorText);
+    const meterExponent = Math.max(0, Math.round(Math.log2(meterDenominator)));
+    const minAt = hits.reduce((minimum, hit) => Math.min(minimum, hit.atMs), 0);
+    events.push({ tick: 0, priority: -2, bytes: [0xff, 0x51, 0x03, (micros >> 16) & 0xff, (micros >> 8) & 0xff, micros & 0xff] });
+    events.push({ tick: 0, priority: -1, bytes: [0xff, 0x58, 0x04, meterNumerator & 0xff, meterExponent, 24, 8] });
+    hits.forEach(hit => {
+      const tick = Math.max(0, Math.round((hit.atMs - minAt) * safeBpm * 480 / 60_000));
+      const note = TRAINER_MIDI_NOTES[hit.instrument];
+      const velocity = Math.max(1, Math.min(127, Math.round(hit.velocity ?? (hit.accentTarget ? 108 : 82))));
+      const duration = Math.max(12, Math.round(55 * safeBpm * 480 / 60_000));
+      events.push({ tick, priority: 1, bytes: [0x99, note, velocity] });
+      events.push({ tick: tick + duration, priority: 0, bytes: [0x89, note, 0] });
+    });
+  }
   events.sort((a, b) => a.tick - b.tick || a.priority - b.priority);
   const encoder = new TextEncoder();
   const name = [...encoder.encode(`${round.patternName} · played take`.slice(0, 100))];
   const track: number[] = [
     0, 0xff, 0x03, ...variableLength(name.length), ...name,
-    0, 0xff, 0x51, 0x03, (micros >> 16) & 0xff, (micros >> 8) & 0xff, micros & 0xff,
-    0, 0xff, 0x58, 0x04, meterNumerator & 0xff, meterExponent, 24, 8,
   ];
   let previousTick = 0;
   for (const event of events) {
@@ -168,21 +210,66 @@ export function trainerPerformanceMidi(round: TrainerRound) {
   return new Blob([new Uint8Array([...header, 0x4d, 0x54, 0x72, 0x6b, ...uint32(track.length), ...track])], { type: "audio/midi" });
 }
 
+/** Quantize one played pass onto the source score grid as a new editable Trainer groove. */
+export function trainerPerformanceGroove(round: TrainerRound, source: PracticePattern, passNumber = 1): Groove {
+  const takePattern = trainerPatternForTempoMap(source, round.bpm, round.tempoMap);
+  const duration = Math.max(1, roundDurationMs(takePattern, round.bpm));
+  const passIndex = Math.max(0, Math.min(Math.max(0, (round.repetitions ?? 1) - 1), Math.floor(passNumber) - 1));
+  const recorded = (round.hits ?? []).filter((hit): hit is RatedHit & { atMs: number } =>
+    typeof hit.atMs === "number" && Number.isFinite(hit.atMs) && hit.rating !== "miss" && (hit.repetition ?? Math.floor(Math.max(0, hit.atMs) / duration)) === passIndex);
+  if (!recorded.length) throw new Error("This pass has no played strikes to save as a groove.");
+  if (recorded.length > 256) throw new Error("This pass has more than 256 strikes. Save a shorter pass as a groove.");
+  const totalSteps = Math.max(1, Math.round(source.beats * source.subdivision / 4));
+  const hits: PatternHit[] = recorded.map(hit => {
+    const elapsed = Math.max(0, Math.min(duration - 1, hit.atMs - passIndex * duration));
+    const lower = trainerStepAtElapsedMs(takePattern, round.bpm, elapsed);
+    const before = trainerStepStartMs(takePattern, round.bpm, lower);
+    const after = trainerStepStartMs(takePattern, round.bpm, Math.min(totalSteps, lower + 1));
+    const step = elapsed - before > after - elapsed ? Math.min(totalSteps - 1, lower + 1) : lower;
+    const velocityTarget = Math.round(Math.max(1, Math.min(127, hit.velocity ?? hit.velocityTarget ?? (hit.accentTarget ? 112 : 86))));
+    return {
+      step,
+      instrument: hit.instrument,
+      accent: hit.velocity !== undefined ? hit.velocity >= 100 : Boolean(hit.accentTarget),
+      velocityTarget,
+      ...(hit.handPlayed || hit.handTarget ? { sticking: hit.handPlayed ?? hit.handTarget } : {}),
+      ...(hit.articulation ? { articulation: hit.articulation } : {}),
+      ...(hit.midiArticulation ? { midiArticulationTarget: hit.midiArticulation } : {}),
+      ...(hit.tuplet ? { tuplet: { ...hit.tuplet } } : {}),
+      ...(hit.grace ? { grace: true as const } : {}),
+    };
+  });
+  const name = (source.name + " · Take " + (passIndex + 1)).slice(0, 60);
+  const low = Math.max(40, Math.min(200, round.bpm - 25));
+  const high = Math.max(low, Math.min(200, round.bpm + 35));
+  return {
+    id: createCustomGrooveId(),
+    name,
+    level: source.level,
+    description: "Quantized from pass " + (passIndex + 1) + " of a played Trainer round. Edit this groove to refine the take.",
+    subdivision: source.subdivision,
+    beats: source.beats,
+    defaultBpm: round.bpm,
+    tempoRange: [low, high],
+    hits,
+    trainerMeasures: trainerMeasuresForPattern(takePattern, round.bpm),
+    style: "Trainer take",
+    focus: "Your recorded drum performance",
+    meter: "meter" in source && typeof source.meter === "string" ? source.meter : round.meter ?? "4/4",
+    tags: ["recorded take", "editable groove", round.source],
+  };
+}
+
 function xmlEscape(value: string) {
   return value.replace(/[&<>\"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&apos;" })[character]!);
 }
 
 /** Export the Trainer's active score as a percussion MusicXML part. */
 export function trainerPatternMusicXml(pattern: PracticePattern, bpm: number) {
-  const meter = meterInfo("meter" in pattern && typeof pattern.meter === "string" ? pattern.meter : "4/4");
-  const [numeratorText, denominatorText] = meter.meter.split("/");
-  const numerator = Number(numeratorText), denominator = Number(denominatorText);
-  const beatsPerBar = meter.quarterNotesPerBar;
-  const stepsPerBar = Math.max(1, Math.round(beatsPerBar * pattern.subdivision / 4));
-  const bars = Math.max(1, Math.ceil(pattern.beats / beatsPerBar));
+  const measures = trainerMeasuresForPattern(pattern, bpm);
+  const bars = measures.length;
   const divisions = pattern.subdivision;
   const stepDuration = 4;
-  const safeBpm = Math.max(40, Math.min(220, Math.round(bpm)));
   const notes: Record<TrainerVoice, { gm: number; step: string; octave: number; label: string }> = {
     kick: { gm: 36, step: "C", octave: 3, label: "Bass Drum" },
     snare: { gm: 38, step: "E", octave: 4, label: "Acoustic Snare" },
@@ -216,8 +303,12 @@ export function trainerPatternMusicXml(pattern: PracticePattern, bpm: number) {
   const globalTupletGroupSteps = Math.max(1, pattern.tupletGroupSteps ?? pattern.subdivision / 4);
   const tupletBracket = (start: boolean, end: boolean) => `${start ? '<tuplet type="start" number="1"/>' : ""}${end ? '<tuplet type="stop" number="1"/>' : ""}`;
   const measureXml = Array.from({ length: bars }, (_, bar) => {
-    const body = Array.from({ length: stepsPerBar }, (_, localStep) => {
-      const step = bar * stepsPerBar + localStep;
+    const measure = measures[bar]!;
+    const signature = meterInfo(measure.meter).meter.split("/");
+    const numerator = Number(signature[0]), denominator = Number(signature[1]);
+    const measureBpm = Math.max(40, Math.min(220, Math.round(measure.bpm)));
+    const body = Array.from({ length: measure.stepCount }, (_, localStep) => {
+      const step = measure.startStep + localStep;
       const group = (hitByStep.get(step) ?? []).filter(hit => usedVoices.includes(hit.instrument));
       if (!group.length) {
         const start = Boolean(globalTuplet && step % globalTupletGroupSteps === 0);
@@ -259,8 +350,8 @@ export function trainerPatternMusicXml(pattern: PracticePattern, bpm: number) {
       return graceXml + principalXml + graceOnlyRest;
     }).join("");
     const attributes = `<attributes><divisions>${divisions}</divisions><time><beats>${numerator}</beats><beat-type>${denominator}</beat-type></time><clef><sign>percussion</sign><line>2</line></clef></attributes>`;
-    const direction = `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${safeBpm}</per-minute></metronome></direction-type><sound tempo="${safeBpm}"/></direction>`;
-    return `<measure number="${bar + 1}">${bar === 0 ? attributes + direction : ""}${body}</measure>`;
+    const direction = `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${measureBpm}</per-minute></metronome></direction-type><sound tempo="${measureBpm}"/></direction>`;
+    return `<measure number="${bar + 1}">${attributes}${direction}${body}</measure>`;
   }).join("");
   const partList = `<part-list><score-part id="P1"><part-name>Drum Set</part-name>${scoreInstruments}</score-part></part-list>`;
   const xml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0"><work><work-title>${xmlEscape(pattern.name)}</work-title></work><identification><creator type="composer">Drum Hero Trainer</creator></identification>${partList}<part id="P1">${measureXml}</part></score-partwise>`;

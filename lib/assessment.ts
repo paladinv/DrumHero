@@ -46,7 +46,7 @@ export function assessmentQuestionsForResult(result: Pick<AssessmentResult, 'id'
   const listening = shuffled(assessmentContent.questions.filter(q=>q.kind==='listening'), seed + 17).slice(0,2);
   const reading = shuffled(assessmentContent.questions.filter(q=>q.kind==='reading'), seed + 31).slice(0,2);
   let selected = result.quizFormat === 'audio' || result.rhythmFirst
-    ? shuffled(assessmentContent.questions.filter(q=>q.kind==='listening'), seed + 17)
+    ? shuffled(assessmentContent.questions.filter(q=>q.kind==='listening'), seed + 17).slice(0, 4)
     : [listening[0], reading[0], listening[1], reading[1]].filter((q): q is AssessmentQuestion => !!q);
   // Keep answered and skipped items visible when old saved results use a previous selection seed.
   const preserved = [...new Set([...result.answers.map(answer=>answer.questionId),...(result.skipped??[])])].flatMap(id=>{const question=assessmentContent.questions.find(q=>q.id===id);return question?[question]:[];});
@@ -132,7 +132,10 @@ export function passedAssessment(attempt: Omit<AssessmentAttempt, 'passed'>) {
 export function scoreAssessment(probe: AssessmentProbe, adaptation: AssessmentAdaptation, hits: AssessmentHit[], variant = 0): AssessmentAttempt {
   const pattern = assessmentPattern(probe, adaptation);
   const validHits = hits.filter(h => Number.isFinite(h.atMs) && ['kick','snare','hihat','tom','crash'].includes(h.instrument)).slice(0, 10000);
-  const { rated, summary } = scoreEarAttempt(pattern, probe.bpm, validHits);
+  const scoreableHits = probe.domain === 'dynamics'
+    ? validHits.map(({ velocity: _velocity, ...hit }) => hit)
+    : validHits;
+  const { rated, summary } = scoreEarAttempt(pattern, probe.bpm, scoreableHits);
   const signedOffsets = rated.flatMap(h => h.offsetMs === null ? [] : [h.offsetMs]);
   const offsets = signedOffsets.map(Math.abs);
   const meanOffsetMs = signedOffsets.length ? signedOffsets.reduce((a,b)=>a+b,0)/signedOffsets.length : null;

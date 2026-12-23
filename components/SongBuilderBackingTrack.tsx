@@ -52,7 +52,7 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
   const createdUrls = useRef(new Set<string>());
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const loadRequest = useRef(0);
-  const dragRef = useRef<{ pointerId: number; kind: "downbeat" | "anchor"; beat?: number } | null>(null);
+  const dragRef = useRef<{ pointerId: number; kind: "downbeat" | "anchor" | "trim-start" | "trim-end"; beat?: number } | null>(null);
   const [anchorMeasure, setAnchorMeasure] = useState(1);
   const [themeRevision, setThemeRevision] = useState(0);
   const [showBeatGrid,setShowBeatGrid]=useState(true);
@@ -66,6 +66,25 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
   const [aligning, setAligning] = useState(false);
   const [structureSuggestions, setStructureSuggestions] = useState<ReferenceStructureSegment[]>([]);
   const [detectingStructure, setDetectingStructure] = useState(false);
+  const sectionRuns = useMemo(() => {
+    const runs: Array<{ id: string; name: string; startMs: number; endMs: number }> = [];
+    let cursorSeconds = 0;
+    for (let index = 0; index < bars.length;) {
+      const first = bars[index]!;
+      const anchoredStart = anchors.length >= 2 ? mappedSeconds(first.arrangementBeatStart ?? 0, anchors, songBpm) : cursorSeconds;
+      let next = index + 1;
+      while (next < bars.length && bars[next]?.sectionId === first.sectionId) next += 1;
+      const runSeconds = bars.slice(index, next).reduce((sum, bar) => sum + bar.beats * 60 / Math.max(1, bar.bpm), 0);
+      const last = bars[next - 1]!;
+      const endMs = anchors.length >= 2 ? mappedSeconds((last.arrangementBeatStart ?? 0) + last.beats, anchors, songBpm) * 1000 : (anchoredStart + runSeconds) * 1000;
+      runs.push({ id: first.sectionId, name: first.sectionName, startMs: anchoredStart * 1000, endMs });
+      cursorSeconds = anchoredStart + runSeconds;
+      index = next;
+    }
+    return runs;
+  }, [bars, anchors, songBpm]);
+  const trimStart = track ? Math.max(0, Math.min(track.duration - 0.05, track.trimStart ?? 0)) : 0;
+  const trimEnd = track ? Math.max(trimStart + 0.05, Math.min(track.duration, track.trimEnd ?? track.duration)) : 0;
 
   useEffect(() => {
     let active = true;
@@ -116,6 +135,12 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
       context.fillRect(x, (canvas.height - height) / 2, Math.max(1, canvas.width / track.peaks.length), height);
     });
     if (track) {
+      const startX=trimStart/track.duration*canvas.width,endX=trimEnd/track.duration*canvas.width;
+      context.fillStyle="rgba(28,36,40,.32)";
+      if(startX>0)context.fillRect(0,0,startX,canvas.height);
+      if(endX<canvas.width)context.fillRect(endX,0,canvas.width-endX,canvas.height);
+      context.fillStyle=colors.getPropertyValue("--theme-wave-marker").trim()||"#397db8";
+      for(const markerX of [startX,endX]){context.fillRect(markerX-2,0,4,canvas.height);context.beginPath();context.moveTo(markerX-7,0);context.lineTo(markerX+7,0);context.lineTo(markerX,9);context.closePath();context.fill();}
       if(showBeatGrid){
         const gridColor=colors.getPropertyValue("--theme-wave-grid").trim()||"rgba(42,72,91,.42)";
         const beatSeconds=(beat:number)=>anchors.length>=2?mappedSeconds(beat,anchors,songBpm):beat*60/(track.bpm??songBpm);
@@ -136,7 +161,7 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
       context.stroke();
       anchors.forEach(anchor=>{const markerX=(track.downbeat+anchor.seconds)/track.duration*canvas.width;if(markerX<0||markerX>canvas.width)return;context.strokeStyle=colors.getPropertyValue("--theme-wave-marker").trim()||"#397db8";context.beginPath();context.moveTo(markerX,0);context.lineTo(markerX,canvas.height);context.stroke();context.fillStyle=colors.getPropertyValue("--theme-wave-label").trim()||"#235d8f";context.font="12px sans-serif";context.fillText(`M${Math.max(1,bars.findIndex(bar=>Math.abs((bar.arrangementBeatStart ?? 0)-anchor.beat)<0.001)+1)}`,Math.min(canvas.width-32,markerX+3),14);});
     }
-  }, [track,anchors,bars,showBeatGrid,songBpm,themeRevision]);
+  }, [track,trimStart,trimEnd,anchors,bars,showBeatGrid,songBpm,themeRevision]);
 
   const canvasSecondsAt = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const bounds=event.currentTarget.getBoundingClientRect();
@@ -145,9 +170,11 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
   const beginWaveDrag = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if(!track)return;
     const seconds=canvasSecondsAt(event),x=seconds/track.duration*event.currentTarget.width;
+    const startX=(track.trimStart??0)/track.duration*event.currentTarget.width;
+    const endX=(track.trimEnd??track.duration)/track.duration*event.currentTarget.width;
     const downbeatX=track.downbeat/track.duration*event.currentTarget.width;
     const nearest=anchors.map(anchor=>({beat:anchor.beat,x:(track.downbeat+anchor.seconds)/track.duration*event.currentTarget.width})).filter(marker=>marker.x>=0&&marker.x<=event.currentTarget.width).sort((a,b)=>Math.abs(a.x-x)-Math.abs(b.x-x))[0];
-    const kind=Math.abs(downbeatX-x)<12?"downbeat":nearest&&Math.abs(nearest.x-x)<12?"anchor":undefined;
+    const kind=Math.abs(startX-x)<12?"trim-start":Math.abs(endX-x)<12?"trim-end":Math.abs(downbeatX-x)<12?"downbeat":nearest&&Math.abs(nearest.x-x)<12?"anchor":undefined;
     if(kind){dragRef.current={pointerId:event.pointerId,kind,...(kind==="anchor"?{beat:nearest?.beat}: {})};event.currentTarget.setPointerCapture(event.pointerId);return;}
     const beat=anchorMeasure<=1?0:bars.slice(0,Math.min(bars.length,anchorMeasure-1)).reduce((sum,bar)=>sum+bar.beats,0);
     const anchorSeconds=seconds-track.downbeat;
@@ -160,11 +187,13 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
     const drag=dragRef.current;if(!track||!drag||drag.pointerId!==event.pointerId)return;
     const seconds=canvasSecondsAt(event);
     if(drag.kind==="downbeat")setTrack({...track,downbeat:Math.max(-30,Math.min(track.duration,seconds))});
+    else if(drag.kind==="trim-start")setTrack({...track,trimStart:Math.max(0,Math.min((track.trimEnd??track.duration)-0.05,seconds))});
+    else if(drag.kind==="trim-end")setTrack({...track,trimEnd:Math.max((track.trimStart??0)+0.05,Math.min(track.duration,seconds))});
     else if(drag.beat!==undefined){const anchorSeconds=seconds-track.downbeat;onAnchorsChange([...anchors.filter(anchor=>Math.abs(anchor.beat-drag.beat!)>0.001),{beat:drag.beat,seconds:Math.max(0,anchorSeconds)}].sort((a,b)=>a.beat-b.beat));}
   };
   const endWaveDrag = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const drag=dragRef.current;if(!drag||drag.pointerId!==event.pointerId)return;
-    if(drag.kind==="downbeat"&&track)void change(track);
+    if(drag.kind!=="anchor"&&track)void change(track);
     dragRef.current=null;
   };
 
@@ -183,9 +212,21 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
         const audio = item.id === track?.id ? audioRef.current : secondaryAudioRefs.current.get(item.id);
         if (!audio) continue;
         if (item.muted || (hasSolo && !item.solo)) { audio.pause(); continue; }
-        const target = milliseconds / 1000 + item.downbeat;
-        if (target < 0 || target >= item.duration) { audio.pause(); continue; }
-        audio.volume = Math.max(0, Math.min(1, item.volume));
+        const regionStart=Math.max(0,Math.min(item.duration-0.05,item.trimStart??0));
+        const regionEnd=Math.max(regionStart+0.05,Math.min(item.duration,item.trimEnd??item.duration));
+        const regionLength=regionEnd-regionStart;
+        let target = milliseconds / 1000 + item.downbeat;
+        if (target < regionStart) { audio.pause(); continue; }
+        if (item.loopTrimmedRegion && target >= regionEnd) target=regionStart+((target-regionStart)%regionLength);
+        else if (target >= regionEnd) { audio.pause(); continue; }
+        const run=sectionRuns.find(candidate=>milliseconds>=candidate.startMs&&milliseconds<candidate.endMs);
+        const curve=run?item.sectionVolume?.[run.id]:undefined;
+        const progress=run?Math.max(0,Math.min(1,(milliseconds-run.startMs)/Math.max(1,run.endMs-run.startMs))):0;
+        const sectionGain=curve?curve.from+(curve.to-curve.from)*progress:1;
+        const fadeIn=Math.max(0,item.fadeInSeconds??0),fadeOut=Math.max(0,item.fadeOutSeconds??0);
+        const fadeInGain=fadeIn?Math.max(0,Math.min(1,(target-regionStart)/fadeIn)):1;
+        const fadeOutGain=fadeOut?Math.max(0,Math.min(1,(regionEnd-target)/fadeOut)):1;
+        audio.volume = Math.max(0, Math.min(1, item.volume*sectionGain*fadeInGain*fadeOutGain));
         audio.preservesPitch = item.preservePitch !== false;
         audio.playbackRate = Math.max(0.25, Math.min(4, rate));
         if (Math.abs(audio.currentTime - target) > 0.18) audio.currentTime = target;
@@ -201,7 +242,7 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
         }
       }
     },
-  }), [analysis?.bpm, t, track, tracks]);
+  }), [analysis?.bpm, sectionRuns, t, track, tracks]);
 
   const importFile = async (file?: File) => {
     if (!file) return;
@@ -352,13 +393,22 @@ export const SongBuilderBackingTrack = forwardRef<BackingTrackHandle, Props>(fun
   const arrangementSuggestions = useMemo(() => reviewedAnalysis && track ? backingSuggestionsForArrangement(reviewedAnalysis, bars, track.downbeat) : [], [reviewedAnalysis, track, bars]);
   const chosenArrangementSuggestions = arrangementSuggestions.filter(item => selectedSuggestionBars.includes(item.barIndex));
 
+
   return <section className="card song-builder-backing" aria-label={t("Backing track")}>
     <h2>{t("Play with a backing track")}</h2>
     <p>{t("Import audio you own or have permission to use. Add multiple backing stems, set their volumes, mute or solo them, and align their downbeats. Start each preview once to allow synchronized playback. Audio stays on this device.")}</p>
     <label>{t("Import backing audio")}<input type="file" accept="audio/*" onChange={(event) => { void importFile(event.target.files?.[0]); event.target.value = ""; }} /></label>
     {track && <>
       <strong>{track.name} · {Math.round(track.duration)} {t("seconds")}</strong>
-      <label>{t("Tempo marker measure boundary")}<input type="number" min={1} max={bars.length+1} value={anchorMeasure} onChange={event=>setAnchorMeasure(Math.max(1,Math.min(bars.length+1,Number(event.target.value)||1)))}/></label><p>{t("Drag the red line to align the first downbeat. Drag a blue marker to adjust its tempo anchor, or click the waveform to place the selected measure marker.")}</p><canvas ref={canvasRef} width={1000} height={100} role="img" aria-label={t("Backing track waveform; red is the first downbeat and blue lines are tempo markers")} onPointerDown={beginWaveDrag} onPointerMove={moveWaveDrag} onPointerUp={endWaveDrag} onPointerCancel={endWaveDrag} />
+      <label>{t("Tempo marker measure boundary")}<input type="number" min={1} max={bars.length+1} value={anchorMeasure} onChange={event=>setAnchorMeasure(Math.max(1,Math.min(bars.length+1,Number(event.target.value)||1)))}/></label><p>{t("Drag the red line to align the first downbeat. Drag a blue marker to adjust its tempo anchor, or click the waveform to place the selected measure marker. Drag the trim handles to set the usable audio region.")}</p><canvas ref={canvasRef} width={1000} height={100} role="img" aria-label={t("Backing track waveform with draggable trim handles, red downbeat, and blue tempo markers")} onPointerDown={beginWaveDrag} onPointerMove={moveWaveDrag} onPointerUp={endWaveDrag} onPointerCancel={endWaveDrag} />
+      <div className="song-builder-tool-fields" aria-label={t("Backing audio region and fades")}>
+        <label>{t("Trim start · seconds")}<input type="number" min={0} max={trimEnd-0.05} step={0.01} value={trimStart} onChange={event=>void change({...track,trimStart:Math.max(0,Math.min(trimEnd-0.05,Number(event.target.value)||0))})}/></label>
+        <label>{t("Trim end · seconds")}<input type="number" min={trimStart+0.05} max={track.duration} step={0.01} value={trimEnd} onChange={event=>void change({...track,trimEnd:Math.max(trimStart+0.05,Math.min(track.duration,Number(event.target.value)||track.duration))})}/></label>
+        <label>{t("Fade in · seconds")}<input type="number" min={0} max={60} step={0.1} value={track.fadeInSeconds??0} onChange={event=>void change({...track,fadeInSeconds:Math.max(0,Math.min(60,Number(event.target.value)||0))})}/></label>
+        <label>{t("Fade out · seconds")}<input type="number" min={0} max={60} step={0.1} value={track.fadeOutSeconds??0} onChange={event=>void change({...track,fadeOutSeconds:Math.max(0,Math.min(60,Number(event.target.value)||0))})}/></label>
+        <label><input type="checkbox" checked={track.loopTrimmedRegion===true} onChange={event=>void change({...track,loopTrimmedRegion:event.target.checked})}/>{t("Loop trimmed region")}</label>
+      </div>
+      <details className="song-builder-extra"><summary>{t("Backing volume by section")}</summary><p>{t("Set a start and end level for each section. The mixer volume and fades still apply.")}</p>{[...new Map(sectionRuns.map(run=>[run.id,run.name])).entries()].map(([sectionId,name])=>{const curve=track.sectionVolume?.[sectionId]??{from:1,to:1};return <fieldset key={sectionId}><legend>{name}</legend><label>{t("Start · {value}%",{value:Math.round(curve.from*100)})}<input type="range" min={0} max={1} step={0.05} value={curve.from} onChange={event=>void change({...track,sectionVolume:{...track.sectionVolume,[sectionId]:{...curve,from:Number(event.target.value)}}})}/></label><label>{t("End · {value}%",{value:Math.round(curve.to*100)})}<input type="range" min={0} max={1} step={0.05} value={curve.to} onChange={event=>void change({...track,sectionVolume:{...track.sectionVolume,[sectionId]:{...curve,to:Number(event.target.value)}}})}/></label>{track.sectionVolume?.[sectionId]&&<button type="button" onClick={()=>{const sectionVolume={...track.sectionVolume};delete sectionVolume[sectionId];void change({...track,sectionVolume});}}>{t("Reset section level")}</button>}</fieldset>;})}</details>
       <audio ref={audioRef} src={url} controls preload="auto" aria-label={t("Backing audio preview")} onLoadedMetadata={event=>{event.currentTarget.preservesPitch=track.preservePitch!==false;event.currentTarget.volume=track.volume;}} onPlay={() => {
         unlockedTrackIds.current.add(track.id);
         unlockNotices.current.delete(track.id);

@@ -48,6 +48,8 @@ export type TrainerSetupTransfer = {
   source: "keyboard" | "touch" | "midi" | "audio-timing" | "audio-voices";
   audioVoice: "kick" | "snare" | "hihat" | "tom" | "crash";
   tempoBuild: boolean;
+  tempoRampEnabled?: boolean;
+  tempoRampTargetBpm?: number;
   tempoLadder: boolean;
   tempoStep: 2 | 5 | 10;
   tempoTarget: 70 | 80 | 90 | 95;
@@ -233,6 +235,8 @@ export function parseTrainerSetupTransfer(raw: string, validPatternIds: Set<stri
     trainerVoiceMix: value.trainerVoiceMix ?? {},
     trainerEffects: value.trainerEffects ?? { ...DEFAULT_DRUM_EFFECTS },
     tempoLadderAdaptive: value.tempoLadderAdaptive ?? false,
+    tempoRampEnabled: value.tempoRampEnabled ?? false,
+    tempoRampTargetBpm: value.tempoRampTargetBpm ?? value.bpm,
     hapticCues: value.hapticCues ?? false,
   };
   const rawCustomPatterns = Array.isArray(normalized.customPatterns) ? normalized.customPatterns : [];
@@ -261,6 +265,8 @@ export function parseTrainerSetupTransfer(raw: string, validPatternIds: Set<stri
     repetitions.includes(Number(value.repetitions)) && countIns.includes(Number(value.countInBeats)) &&
     (value.trainerMode === "self" || value.trainerMode === "scored") && sources.includes(String(value.source)) && audioVoices.includes(String(value.audioVoice)) &&
     typeof value.tempoBuild === "boolean" && typeof value.tempoLadder === "boolean" && [2, 5, 10].includes(Number(value.tempoStep)) &&
+    (value.tempoRampEnabled === undefined || typeof value.tempoRampEnabled === "boolean") &&
+    (value.tempoRampTargetBpm === undefined || Number.isInteger(value.tempoRampTargetBpm) && value.tempoRampTargetBpm >= 40 && value.tempoRampTargetBpm <= 220) &&
     [70, 80, 90, 95].includes(Number(normalized.tempoTarget)) && (normalized.tempoFailure === "repeat" || normalized.tempoFailure === "lower") &&
     [70, 80, 85, 90, 95].includes(Number(normalized.pathAccuracyTarget)) && [25, 35, 50, 75].includes(Number(normalized.pathTimingTarget)) &&
     typeof value.loopEnabled === "boolean" && Number.isFinite(value.loopStartBeat) && Number(value.loopStartBeat) >= 1 &&

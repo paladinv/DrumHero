@@ -6,6 +6,8 @@ import { emptySongLibrary, readActiveSongLibrary } from "@/lib/song-library";
 import { trainerStorageKey, parseTrainerState } from "@/lib/trainer";
 import { buildReviewQueue, type ReviewQueueItem } from "@/lib/review-queue";
 import { readTrainerReviewReminders, snoozeTrainerReviewReminder, TRAINER_REVIEW_REMINDERS_EVENT } from "@/lib/trainer-review-reminders";
+import { SIGHT_HISTORY_CHANGED_EVENT, SIGHT_HISTORY_KEY, parseSightHistory } from "@/lib/sight-reading";
+import { learnerStorageKey } from "@/lib/learner-profiles";
 import type { ProgressState } from "@/lib/types";
 import { useLocalization } from "./LocalizationProvider";
 
@@ -22,7 +24,9 @@ export function HomeReviewQueue({ profileId, progress, onRecommendation }: {
     let rounds: ReturnType<typeof parseTrainerState>["rounds"] = [];
     try { rounds = parseTrainerState(localStorage.getItem(trainerStorageKey(profileId))).rounds; } catch { /* Song and lesson reviews remain available. */ }
     const reminders = readTrainerReviewReminders(profileId);
-    try { setItems(buildReviewQueue(progress, rounds, readActiveSongLibrary(), Date.now(), reminders)); } catch { setItems(buildReviewQueue(progress, rounds, emptySongLibrary(), Date.now(), reminders)); }
+    let sightHistory = [] as ReturnType<typeof parseSightHistory>;
+    try { sightHistory = parseSightHistory(localStorage.getItem(learnerStorageKey(SIGHT_HISTORY_KEY, profileId))); } catch { /* Other review sources remain available. */ }
+    try { setItems(buildReviewQueue(progress, rounds, readActiveSongLibrary(), Date.now(), reminders, sightHistory)); } catch { setItems(buildReviewQueue(progress, rounds, emptySongLibrary(), Date.now(), reminders, sightHistory)); }
   }, [profileId, progress]);
 
   useEffect(() => {
@@ -34,6 +38,7 @@ export function HomeReviewQueue({ profileId, progress, onRecommendation }: {
     window.addEventListener("drum-hero:trainer-change", update);
     window.addEventListener("drum-hero:song-library-change", update);
     window.addEventListener(TRAINER_REVIEW_REMINDERS_EVENT, update);
+    window.addEventListener(SIGHT_HISTORY_CHANGED_EVENT, update);
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", update);
     return () => {
@@ -44,6 +49,7 @@ export function HomeReviewQueue({ profileId, progress, onRecommendation }: {
       window.removeEventListener("drum-hero:trainer-change", update);
       window.removeEventListener("drum-hero:song-library-change", update);
       window.removeEventListener(TRAINER_REVIEW_REMINDERS_EVENT, update);
+      window.removeEventListener(SIGHT_HISTORY_CHANGED_EVENT, update);
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
@@ -57,7 +63,7 @@ export function HomeReviewQueue({ profileId, progress, onRecommendation }: {
     <p>{t("Pick up a skill or song section that would benefit from another pass.")}</p>
     <ul>
       {items.map((item) => <li key={item.id}>
-        <div><strong>{t(item.title)}</strong><span>{t(item.reason, item.reasonValues)}</span><small>{t(item.kind === "song" ? "Song Library" : item.kind === "lesson" ? "Lesson skill" : item.id.startsWith("trainer-reminder:") ? "Trainer reminder" : "Trainer timing")}</small></div>
+        <div><strong>{t(item.title)}</strong><span>{t(item.reason, item.reasonValues)}</span><small>{t(item.kind === "song" ? "Song Library" : item.kind === "lesson" ? "Lesson skill" : item.kind === "sight-reading" ? "Sight-reading review" : item.id.startsWith("trainer-reminder:") ? "Trainer reminder" : "Trainer timing")}</small></div>
         <div className="home-review-actions"><Link className="button-secondary" href={item.href}>{t("Review")}</Link>{item.id.startsWith("trainer-reminder:") && <><button type="button" className="button-secondary" onClick={() => snoozeTrainerReviewReminder(profileId, item.id.slice("trainer-reminder:".length), 1)}>{t("Snooze 1 day")}</button><button type="button" className="button-secondary" onClick={() => snoozeTrainerReviewReminder(profileId, item.id.slice("trainer-reminder:".length), 7)}>{t("Snooze 1 week")}</button></>}</div>
       </li>)}
     </ul>

@@ -5,14 +5,31 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import type { User } from "@supabase/supabase-js";
 import { getSongCloudClient, songCloudConfigured } from "@/lib/song-cloud";
 import { EAR_HISTORY_KEY, parseEarHistory } from "@/lib/ear-training";
+import { isValidSightTeacherReport, SIGHT_VOICES, type SightTeacherReportLine } from "@/lib/sight-reading";
 import { learnerProfileIdFromBrowser, learnerStorageKey } from "@/lib/learner-profiles";
-import { normalizeTeacherCoursePack, readTeacherCoursePacks, TEACHER_COURSE_FORMAT, TEACHER_COURSE_MAX_STEPS, writeTeacherCoursePacks, type TeacherCourseActivity, type TeacherCoursePack, type TeacherCourseStep } from "@/lib/teacher-course-packs";
+import { normalizeTeacherCoursePack, parseTeacherCourseReadingTarget, readTeacherCoursePacks, TEACHER_COURSE_FORMAT, TEACHER_COURSE_MAX_STEPS, writeTeacherCoursePacks, type TeacherCourseActivity, type TeacherCoursePack, type TeacherCourseReadingTarget, type TeacherCourseStep } from "@/lib/teacher-course-packs";
+import { clearOfflineClassroomCourses, readOfflineClassroomCourses, readPendingCourseSubmissions, removeOfflineClassroomCourse, stageCourseReadingTarget, writeOfflineClassroomCourses, writePendingCourseSubmissions, type CachedCourseAssignment, type CachedCourseSubmission, type OfflineClassroomCourse, type PendingCourseSubmission } from "@/lib/classroom-course-offline";
 import { EarTrainingClassroomLive } from "@/components/EarTrainingClassroomLive";
 
 type Classroom = { id: string; name: string; owner_id: string; created_at: string };
 type Member = { classroom_id: string; user_id: string; display_name: string; joined_at: string };
-type Assignment = { id: string; classroom_id: string; title: string; activity: string; instructions: string; due_at: string | null; created_at: string };
-type Submission = { assignment_id: string; user_id: string; note: string; submitted_at: string };
+type Assignment = {
+  id: string;
+  classroom_id: string;
+  title: string;
+  activity: string;
+  instructions: string;
+  due_at: string | null;
+  created_at: string;
+  course_id: string | null;
+  course_revision: number | null;
+  course_step: number | null;
+  course_total: number | null;
+  course_title: string | null;
+  course_target: TeacherCourseReadingTarget | null;
+  course_target_invalid?: boolean;
+};
+type Submission = CachedCourseSubmission;
 type InviteNotice = { classroomId: string; code: string; expiresAt?: string };
 type EarScoreSummary = { scores: number[]; average: number; best: number; count: number };
 
@@ -34,7 +51,7 @@ function earScoreSummary(note: string): EarScoreSummary | null {
 }
 
 function visibleSubmissionNote(note: string) {
-  return note.replace(/(?:^|\s)DH-EAR1:[A-Za-z0-9_-]{1,160}/g, " ").trim();
+  return note.replace(/(?:^|\s)DH-EAR1:[A-Za-z0-9_-]{1,160}|(?:^|\s)DH-SUB1:[A-Za-z0-9_-]{1,70000}/g, " ").trim();
 }
 
 function currentEarScoreCode(): string | null {
@@ -54,7 +71,7 @@ const activities = [
   ["/play-alongs", "Play-Alongs"], ["/song-library", "Song Library"], ["/sight-reading", "Sight Reading"],
 ] as const;
 
-function sightReadingResult(note: string): { accuracy: number; score: number; level?: string; meter?: string; bpm?: number } | null {
+function sightReadingResult(note: string): { accuracy: number; score: number; level?: string; meter?: string; rhythm?: string; bpm?: number; classification?: string; assignmentSeed?: number; report?: SightTeacherReportLine[] } | null {
   const code = note.match(/DH-SUB1:([A-Za-z0-9_-]+)/)?.[1];
   if (!code) return null;
   try {
@@ -62,15 +79,29 @@ function sightReadingResult(note: string): { accuracy: number; score: number; le
     const binary = atob(base64);
     const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
     const value = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-    if (value.version !== 1 || typeof value.accuracy !== "number" || !Number.isInteger(value.accuracy) || value.accuracy < 0 || value.accuracy > 100 || typeof value.score !== "number" || !Number.isInteger(value.score) || value.score < 0 || value.score > 100) return null;
-    return { accuracy: value.accuracy, score: value.score, level: typeof value.level === "string" ? value.level : undefined, meter: typeof value.meter === "string" ? value.meter : undefined, bpm: typeof value.bpm === "number" ? value.bpm : undefined };
+    if (![1, 2].includes(Number(value.version)) || typeof value.accuracy !== "number" || !Number.isInteger(value.accuracy) || value.accuracy < 0 || value.accuracy > 100 || typeof value.score !== "number" || !Number.isInteger(value.score) || value.score < 0 || value.score > 100
+      || value.assignmentSeed !== undefined && (!Number.isInteger(value.assignmentSeed) || Number(value.assignmentSeed) < 0 || Number(value.assignmentSeed) > 0xffffffff)
+      || Number(value.version) === 2 && !isValidSightTeacherReport(value.report)) return null;
+    const rhythm = typeof value.rhythm === "string" && ["mixed", "quarters", "eighths", "sixteenths", "triplets", "quintuplets", "septuplets"].includes(value.rhythm) ? value.rhythm : undefined;
+    return { accuracy: value.accuracy, score: value.score, level: typeof value.level === "string" ? value.level : undefined, meter: typeof value.meter === "string" ? value.meter : undefined, rhythm, bpm: typeof value.bpm === "number" ? value.bpm : undefined, classification: typeof value.classification === "string" ? value.classification : undefined, assignmentSeed: typeof value.assignmentSeed === "number" ? value.assignmentSeed : undefined, report: isValidSightTeacherReport(value.report) ? value.report : undefined };
   } catch { return null; }
+}
+
+type SightReadingResult = NonNullable<ReturnType<typeof sightReadingResult>>;
+
+function matchingCourseReadingResult(note: string, target: TeacherCourseReadingTarget): SightReadingResult | null {
+  const result = sightReadingResult(note);
+  return result && result.assignmentSeed === target.seed && result.classification === "reading"
+    && result.level === target.level && result.meter === target.meter && result.bpm === target.bpm ? result : null;
 }
 
 function messageFrom(error: unknown) {
   const message = error && typeof error === "object" && "message" in error && typeof error.message === "string"
     ? error.message : "The classroom request could not be completed.";
   const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "";
+  if (/course_id|course_revision|course_step|course_target|course_target_met/i.test(message) && /does not exist|could not find|schema cache|not found/i.test(message)) {
+    return "Classroom course progress is not enabled in this Supabase project yet. Apply supabase/migrations/202612040001_classroom_course_progress.sql, then reload this page.";
+  }
   if (/drum_classroom|create_drum_classroom|join_drum_classroom|rotate_drum_classroom_invite/i.test(message)
     && (/does not exist|could not find|schema cache|not found/i.test(message) || code === "PGRST202" || code === "PGRST205")) {
     return "Classroom groups are not enabled in this Supabase project yet. Apply supabase/migrations/202611170005_classroom_groups.sql, then reload this page.";
@@ -78,13 +109,20 @@ function messageFrom(error: unknown) {
   return message;
 }
 
+type CourseAssignmentMeta = { id: string; title: string; revision: number; step: number; total: number };
+
+function courseAssignmentMeta(assignment: Assignment): CourseAssignmentMeta | null {
+  if (assignment.course_id && assignment.course_title && assignment.course_revision && assignment.course_step && assignment.course_total) {
+    return { id: assignment.course_id, title: assignment.course_title, revision: assignment.course_revision, step: assignment.course_step, total: assignment.course_total };
+  }
+  const match = assignment.title.match(/^(.*?) v(\d+) · (\d+)\/(\d+) · /);
+  if (!match) return null;
+  return { id: `${match[1] ?? ""}:${match[2] ?? ""}`, title: match[1] ?? "Course", revision: Number(match[2]), step: Number(match[3]), total: Number(match[4]) };
+}
+
 function classroomAssignmentOrder(first: Assignment, second: Assignment) {
-  const parseCourseStep = (title: string) => {
-    const match = title.match(/^(.*?) v(\d+) · (\d+)\/(\d+) · /);
-    return match ? { title: match[1] ?? "", revision: Number(match[2]), step: Number(match[3]) } : null;
-  };
-  const a = parseCourseStep(first.title), b = parseCourseStep(second.title);
-  if (a && b && a.title === b.title) return b.revision - a.revision || a.step - b.step;
+  const a = courseAssignmentMeta(first), b = courseAssignmentMeta(second);
+  if (a && b && a.id === b.id) return b.revision - a.revision || a.step - b.step;
   return second.created_at.localeCompare(first.created_at) || first.title.localeCompare(second.title);
 }
 
@@ -104,6 +142,8 @@ export function TeacherClassroomGroups() {
   const [assignmentInstructions, setAssignmentInstructions] = useState("");
   const [assignmentDueAt, setAssignmentDueAt] = useState("");
   const [coursePacks, setCoursePacks] = useState<TeacherCoursePack[]>([]);
+  const [offlineCoursePacks, setOfflineCoursePacks] = useState<OfflineClassroomCourse[]>([]);
+  const [pendingCourseSubmissions, setPendingCourseSubmissions] = useState<PendingCourseSubmission[]>([]);
   const [courseId, setCourseId] = useState("");
   const [courseTitle, setCourseTitle] = useState("");
   const [courseSummary, setCourseSummary] = useState("");
@@ -120,12 +160,15 @@ export function TeacherClassroomGroups() {
   const courseImportInput = useRef<HTMLInputElement | null>(null);
   const classroomPanelOpen = useRef(false);
   const autoRefreshInFlight = useRef(false);
+  const pendingSyncInFlight = useRef(false);
 
   useEffect(() => { setClient(getSongCloudClient()); }, []);
 
   useEffect(() => {
-    if (!user) { setCoursePacks([]); return; }
+    if (!user) { setCoursePacks([]); setOfflineCoursePacks([]); setPendingCourseSubmissions([]); return; }
     setCoursePacks(readTeacherCoursePacks(user.id));
+    setOfflineCoursePacks(readOfflineClassroomCourses(user.id));
+    setPendingCourseSubmissions(readPendingCourseSubmissions(user.id));
   }, [user]);
 
   useEffect(() => {
@@ -157,19 +200,45 @@ export function TeacherClassroomGroups() {
       }
       const [memberResult, assignmentResult] = await Promise.all([
         client.from("drum_classroom_memberships").select("classroom_id,user_id,display_name,joined_at").in("classroom_id", roomIds),
-        client.from("drum_classroom_assignments").select("id,classroom_id,title,activity,instructions,due_at,created_at").in("classroom_id", roomIds).order("created_at", { ascending: false }),
+        client.from("drum_classroom_assignments").select("id,classroom_id,title,activity,instructions,due_at,created_at,course_id,course_title,course_revision,course_step,course_total,course_target").in("classroom_id", roomIds).order("created_at", { ascending: false }),
       ]);
       if (memberResult.error) throw memberResult.error;
       if (assignmentResult.error) throw assignmentResult.error;
       const memberRows = (memberResult.data ?? []) as Member[];
-      const assignmentRows = (assignmentResult.data ?? []) as Assignment[];
+      const assignmentRows = ((assignmentResult.data ?? []) as Assignment[]).map(item => {
+        const rawTarget = item.course_target as unknown;
+        const code = rawTarget && typeof rawTarget === "object" && "code" in rawTarget ? (rawTarget as { code?: unknown }).code : undefined;
+        const courseTarget = parseTeacherCourseReadingTarget(code);
+        return { ...item, course_target: courseTarget, course_target_invalid: rawTarget !== null && rawTarget !== undefined && !courseTarget };
+      });
       setMembers(memberRows); setAssignments(assignmentRows);
       const assignmentIds = assignmentRows.map((assignment) => assignment.id);
       if (!assignmentIds.length) { setSubmissions([]); return; }
       const submissionResult = await client.from("drum_classroom_submissions")
-        .select("assignment_id,user_id,note,submitted_at").in("assignment_id", assignmentIds);
+        .select("assignment_id,user_id,note,submitted_at,course_target_met").in("assignment_id", assignmentIds);
       if (submissionResult.error) throw submissionResult.error;
-      setSubmissions((submissionResult.data ?? []) as Submission[]);
+      const submissionRows = (submissionResult.data ?? []) as Submission[];
+      setSubmissions(submissionRows);
+      const savedCourses = readOfflineClassroomCourses(user.id);
+      if (savedCourses.length) {
+        const refreshedPacks = savedCourses.map(pack => {
+          const savedIds = new Set(pack.assignments.map(item => item.id));
+          const currentAssignments = assignmentRows.filter(item => savedIds.has(item.id));
+          const mergedAssignments = pack.assignments.map(saved => {
+            const current = currentAssignments.find(item => item.id === saved.id);
+            return current && current.course_id && current.course_title && current.course_revision && current.course_step && current.course_total
+              ? { ...saved, ...current } as CachedCourseAssignment
+              : saved;
+          });
+          const ownSubmissions = submissionRows.filter(item => item.user_id === user.id && savedIds.has(item.assignment_id)).map(item => ({
+            ...item,
+            course_target_met: item.course_target_met ?? null,
+          }));
+          return { ...pack, assignments: mergedAssignments, submissions: ownSubmissions };
+        });
+        try { writeOfflineClassroomCourses(user.id, refreshedPacks); setOfflineCoursePacks(refreshedPacks); }
+        catch { setOfflineCoursePacks(savedCourses); }
+      }
     } catch (error) {
       setMessage(messageFrom(error));
     } finally {
@@ -389,6 +458,12 @@ export function TeacherClassroomGroups() {
         activity: step.activity,
         instructions: [pack.summary, step.instructions, step.successCriteria ? `Success criteria: ${step.successCriteria}` : ""].filter(Boolean).join("\n\n"),
         due_at: courseDueAt || null,
+        course_id: pack.id,
+        course_title: pack.title,
+        course_revision: pack.revision,
+        course_step: index + 1,
+        course_total: pack.steps.length,
+        course_target: step.sightReadingAssignmentCode ? parseTeacherCourseReadingTarget(step.sightReadingAssignmentCode) : null,
       }));
       const { error } = await client.from("drum_classroom_assignments").insert(rows);
       if (error) throw error;
@@ -402,25 +477,145 @@ export function TeacherClassroomGroups() {
     finally { setBusy(false); }
   };
 
+  const saveCourseForOffline = (classroom: Classroom, meta: CourseAssignmentMeta, courseAssignments: Assignment[]) => {
+    if (!user || courseAssignments.length < 2) return;
+    try {
+      if (courseAssignments.some(assignment => assignment.course_target_invalid)) throw new Error("A course step has an invalid score target. Refresh the classroom before saving it offline.");
+      const assignments: CachedCourseAssignment[] = courseAssignments.map(assignment => ({
+        id: assignment.id,
+        classroom_id: assignment.classroom_id,
+        title: assignment.title,
+        activity: assignment.activity,
+        instructions: assignment.instructions,
+        due_at: assignment.due_at,
+        created_at: assignment.created_at,
+        course_id: assignment.course_id ?? meta.id,
+        course_revision: assignment.course_revision ?? meta.revision,
+        course_step: assignment.course_step ?? courseAssignmentMeta(assignment)?.step ?? 1,
+        course_total: assignment.course_total ?? meta.total,
+        course_title: assignment.course_title ?? meta.title,
+        course_target: assignment.course_target,
+      }));
+      const assignmentIds = new Set(assignments.map(item => item.id));
+      const cachedOwn = submissions.filter(item => item.user_id === user.id && assignmentIds.has(item.assignment_id));
+      const pendingOwn = pendingCourseSubmissions.filter(item => item.user_id === user.id && assignmentIds.has(item.assignment_id));
+      const saved = offlineCoursePacks.filter(item => item.classroom_id !== classroom.id || item.course_id !== meta.id || item.course_revision !== meta.revision);
+      const course: OfflineClassroomCourse = {
+        classroom_id: classroom.id,
+        classroom_name: classroom.name,
+        course_id: meta.id,
+        course_title: meta.title,
+        course_revision: meta.revision,
+        saved_at: new Date().toISOString(),
+        assignments,
+        submissions: [...cachedOwn.filter(item => !pendingOwn.some(pending => pending.assignment_id === item.assignment_id)), ...pendingOwn],
+      };
+      const next = [course, ...saved].slice(0, 20);
+      writeOfflineClassroomCourses(user.id, next);
+      setOfflineCoursePacks(next);
+      setMessage(`Saved “${meta.title}” v${meta.revision} on this device. Activity pages work offline when the app download is available.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not save this course on this device.");
+    }
+  };
+
+  const deleteOfflineCourse = (course: OfflineClassroomCourse) => {
+    if (!user) return;
+    const assignmentIds = new Set(course.assignments.map(item => item.id));
+    const queuedCount = pendingCourseSubmissions.filter(item => assignmentIds.has(item.assignment_id)).length;
+    if (queuedCount && !window.confirm(`Remove “${course.course_title}” and discard its ${queuedCount} classroom submission${queuedCount === 1 ? "" : "s"} waiting to sync?`)) return;
+    try {
+      const next = removeOfflineClassroomCourse(user.id, course.course_id, course.course_revision);
+      setOfflineCoursePacks(next.courses); setPendingCourseSubmissions(next.pending);
+      setMessage(`Removed the offline copy of “${course.course_title}” v${course.course_revision}${next.pending.length < pendingCourseSubmissions.length ? " and its queued submissions" : ""}.`);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not remove the offline course copy."); }
+  };
+
+  const stageReadingTarget = (assignment: Assignment) => {
+    if (!assignment.course_target) return true;
+    try { stageCourseReadingTarget(assignment.id, assignment.course_target.code); return true; }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Could not prepare the assigned reading."); return false; }
+  };
+
+  const courseTargetResult = (assignment: Assignment, note: string) => {
+    if (assignment.course_target_invalid) throw new Error("This course step has an invalid score target. Refresh the classroom or ask the teacher to republish it.");
+    const target = assignment.course_target;
+    if (!target) return null;
+    const result = matchingCourseReadingResult(note, target);
+    if (!result) {
+      throw new Error("Paste the first-reading result code for this exact course exercise before submitting.");
+    }
+    return result.accuracy >= target.minimumAccuracy;
+  };
+
   const submitCompletion = async (assignment: Assignment) => {
-    if (!client || !user) return;
+    if (!user) return;
     setBusy(true); setMessage("");
     try {
       const typedNote = (submissionDrafts[assignment.id] ?? "").trim();
+      const courseTargetMet = courseTargetResult(assignment, typedNote);
       const earCode = assignment.activity === "/ear-training" && shareEarScores[assignment.id] ? currentEarScoreCode() : null;
       if (assignment.activity === "/ear-training" && shareEarScores[assignment.id] && !earCode) {
         throw new Error("No unassisted Ear Training scores are saved on this learner profile yet. Complete a first attempt before sharing a summary.");
       }
-      const note = [typedNote.slice(0, earCode ? 360 : 500), earCode].filter(Boolean).join("\n");
+      const noteLimit = assignment.activity === "/sight-reading" ? 70_000 : earCode ? 360 : 500;
+      const note = [typedNote.slice(0, noteLimit), earCode].filter(Boolean).join("\n");
+      const row: PendingCourseSubmission = { assignment_id: assignment.id, user_id: user.id, note, submitted_at: new Date().toISOString(), course_target_met: courseTargetMet };
+      if (!navigator.onLine) {
+        const isSavedOffline = offlineCoursePacks.some(course => course.assignments.some(item => item.id === assignment.id));
+        if (!isSavedOffline) throw new Error("Reconnect and save this course on this device before working offline.");
+        const next = [...pendingCourseSubmissions.filter(item => item.assignment_id !== assignment.id), row];
+        writePendingCourseSubmissions(user.id, next);
+        setPendingCourseSubmissions(next);
+        setMessage(courseTargetMet === false ? "Attempt saved on this device. It is below the target and will sync for teacher review when you reconnect." : "Completion saved on this device and will sync with the teacher when you reconnect.");
+        return;
+      }
+      if (!client) throw new Error("Classroom sync is unavailable. Your completion was not sent.");
       const { error } = await client.from("drum_classroom_submissions").upsert({
-        assignment_id: assignment.id, user_id: user.id, note,
+        assignment_id: assignment.id, user_id: user.id, note, course_target_met: courseTargetMet,
       }, { onConflict: "assignment_id,user_id" });
       if (error) throw error;
-      setMessage("Assignment completion shared with the teacher.");
+      setMessage(courseTargetMet === false ? "Attempt shared. The score is below the course target; you can practice and update it." : "Assignment completion shared with the teacher.");
       await refresh();
     } catch (error) { setMessage(messageFrom(error)); }
     finally { setBusy(false); }
   };
+
+  const syncPendingCourseSubmissions = useCallback(async () => {
+    if (!client || !user || !navigator.onLine || pendingSyncInFlight.current) return;
+    pendingSyncInFlight.current = true;
+    try {
+      let pending = readPendingCourseSubmissions(user.id);
+      let synced = 0;
+      for (const item of pending) {
+        const { error } = await client.from("drum_classroom_submissions").upsert({
+          assignment_id: item.assignment_id,
+          user_id: user.id,
+          note: item.note,
+          course_target_met: item.course_target_met,
+          submitted_at: item.submitted_at,
+        }, { onConflict: "assignment_id,user_id" });
+        if (error) { setMessage(`An offline classroom submission is still waiting to sync: ${messageFrom(error)}`); break; }
+        pending = pending.filter(entry => entry.assignment_id !== item.assignment_id);
+        writePendingCourseSubmissions(user.id, pending);
+        synced += 1;
+      }
+      setPendingCourseSubmissions(pending);
+      if (synced) { setMessage(`${synced} offline classroom ${synced === 1 ? "submission" : "submissions"} synced.`); await refresh(); }
+    } catch (error) {
+      setMessage(messageFrom(error));
+    } finally {
+      pendingSyncInFlight.current = false;
+    }
+  }, [client, refresh, user]);
+
+  useEffect(() => {
+    const onOnline = () => { void syncPendingCourseSubmissions(); };
+    window.addEventListener("online", onOnline);
+    if (navigator.onLine) void syncPendingCourseSubmissions();
+    const retry = window.setInterval(() => { if (navigator.onLine && pendingCourseSubmissions.length) void syncPendingCourseSubmissions(); }, 30_000);
+    return () => { window.removeEventListener("online", onOnline); window.clearInterval(retry); };
+  }, [pendingCourseSubmissions.length, syncPendingCourseSubmissions]);
 
   const leaveClassroom = async (classroom: Classroom) => {
     if (!client || !window.confirm(`Leave ${classroom.name}? Your submissions for this classroom will be removed.`)) return;
@@ -428,7 +623,15 @@ export function TeacherClassroomGroups() {
     try {
       const { error } = await client.rpc("leave_drum_classroom", { p_classroom_id: classroom.id });
       if (error) throw error;
-      setMessage(`You left ${classroom.name}.`); await refresh();
+      let localCopiesCleared = true;
+      if (user) {
+        try {
+          const cleared = clearOfflineClassroomCourses(user.id, classroom.id);
+          setOfflineCoursePacks(cleared.courses); setPendingCourseSubmissions(cleared.pending);
+        } catch { localCopiesCleared = false; }
+      }
+      setMessage(localCopiesCleared ? `You left ${classroom.name}. Its offline course copies and queued submissions on this device were removed.` : `You left ${classroom.name}, but this device could not remove its saved course copies. Remove them from “Saved courses on this device”.`);
+      await refresh();
     } catch (error) { setMessage(messageFrom(error)); }
     finally { setBusy(false); }
   };
@@ -476,7 +679,7 @@ export function TeacherClassroomGroups() {
 
   return <details ref={classroomPanel} className="teacher-classroom-groups" onToggle={(event) => { classroomPanelOpen.current = event.currentTarget.open; }}>
     <summary>Shared classrooms and assignments</summary>
-    <p>Sign in with the account panel on this Progress page to create or join a classroom. Classroom data includes names, assignment activities and instructions, due dates, member display names, and learner completion timestamps and notes. Course templates stay on this device unless you download and share them; publishing a course shares each numbered step as a classroom assignment. Live rhythm rooms temporarily share connected member display names and a teacher-selected lesson cue with classroom members. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
+    <p>Sign in with the account panel on this Progress page to create or join a classroom. Classroom data includes names, assignment activities and instructions, due dates, member display names, and learner completion timestamps and notes. Course templates stay on this device unless you download and share them; publishing a course shares each numbered step as a classroom assignment. Learners can save course directions and their own submissions locally for offline use. Pending submissions sync after reconnecting; no audio or recordings are included. Live rhythm rooms temporarily share connected member display names and a teacher-selected lesson cue with classroom members. Scores, practice history, learner profiles, audio, and recordings stay private unless a learner chooses to share a sight-reading result code or an Ear Training score summary.</p>
     {user ? <>
       <p>Signed in as {user.email ?? "your account"}. Your classroom access is tied to this account.</p>
       <div className="teacher-classroom-forms">
@@ -495,12 +698,72 @@ export function TeacherClassroomGroups() {
       </div>
       {inviteNotice && <div className="teacher-classroom-invite" role="status"><strong>New invite code</strong><code>{inviteNotice.code}</code><button type="button" onClick={() => void copyInvite()}>Copy code</button>{inviteNotice.expiresAt && <span>Expires {new Date(inviteNotice.expiresAt).toLocaleDateString()}</span>}<p>Share this once with invited learners. The code cannot be viewed again after leaving this page.</p></div>}
       <div className="teacher-classroom-heading"><div><h3>Your classrooms · {classrooms.length}</h3>{lastRefreshedAt && <small>Last checked {lastRefreshedAt.toLocaleTimeString()} · auto-refreshes every 20 seconds while open and visible</small>}</div><button type="button" className="button-secondary" onClick={() => void refresh()} disabled={loading || busy}>{loading ? "Refreshing…" : "Refresh"}</button></div>
-      {!classrooms.length ? <p>{loading ? "Loading classrooms…" : "No classrooms yet."}</p> : classrooms.map((classroom) => {
+      {!classrooms.length ? <p>{loading ? "Loading classrooms…" : "No connected classrooms available."}</p> : classrooms.map((classroom) => {
         const isOwner = classroom.owner_id === user.id;
         const ownMembership = members.find((member) => member.classroom_id === classroom.id && member.user_id === user.id);
         const roomMembers = members.filter((member) => member.classroom_id === classroom.id);
         const roomAssignments = assignments.filter((assignment) => assignment.classroom_id === classroom.id).sort(classroomAssignmentOrder);
+        const courseGroupsById = new Map<string, { meta: CourseAssignmentMeta; assignments: Assignment[] }>();
+        const standaloneAssignments: Assignment[] = [];
+        for (const assignment of roomAssignments) {
+          const meta = courseAssignmentMeta(assignment);
+          if (!meta) { standaloneAssignments.push(assignment); continue; }
+          const key = `${meta.id}:${meta.revision}`;
+          const group = courseGroupsById.get(key) ?? { meta, assignments: [] };
+          group.assignments.push(assignment);
+          courseGroupsById.set(key, group);
+        }
+        const courseGroups = [...courseGroupsById.values()].map(group => ({ ...group, assignments: group.assignments.sort((a, b) => (courseAssignmentMeta(a)?.step ?? 0) - (courseAssignmentMeta(b)?.step ?? 0)) }));
         const inviteForRoom = inviteNotice?.classroomId === classroom.id;
+        const renderAssignment = (assignment: Assignment, localSubmissions: Submission[] = []) => {
+          const assignmentSubmissions = submissions.filter((item) => item.assignment_id === assignment.id);
+          const localSubmission = localSubmissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id);
+          const queuedSubmission = pendingCourseSubmissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id);
+          const ownSubmission = queuedSubmission ?? localSubmission ?? submissions.find((item) => item.assignment_id === assignment.id && item.user_id === user.id);
+          const scoredReads = assignmentSubmissions.map(item => sightReadingResult(item.note)).filter((item): item is NonNullable<ReturnType<typeof sightReadingResult>> => item !== null);
+          const matchingTargetReads = assignment.course_target_invalid ? [] : assignment.course_target
+            ? assignmentSubmissions.map(item => matchingCourseReadingResult(item.note, assignment.course_target!)).filter((item): item is SightReadingResult => item !== null)
+            : scoredReads;
+          const averageReadingAccuracy = matchingTargetReads.length ? Math.round(matchingTargetReads.reduce((sum, item) => sum + item.accuracy, 0) / matchingTargetReads.length) : null;
+          const sharedSightReports = matchingTargetReads.filter(item => item.classification === "reading" && item.report);
+          const reportLines = sharedSightReports.flatMap(item => item.report ?? []);
+          const classVoiceReport = SIGHT_VOICES.map(voice => {
+            const rows = reportLines.filter(row => row.voice === voice);
+            const expected = rows.reduce((sum, row) => sum + row.expected, 0);
+            const misses = rows.reduce((sum, row) => sum + row.misses, 0);
+            return { voice, expected, misses, extras: rows.reduce((sum, row) => sum + row.extras, 0), early: rows.reduce((sum, row) => sum + row.early, 0), late: rows.reduce((sum, row) => sum + row.late, 0), accuracy: expected ? Math.round((expected - misses) * 100 / expected) : null };
+          }).filter(row => row.expected || row.extras);
+          const classBarReport = [...new Set(reportLines.map(row => row.bar))].sort((a, b) => a - b).map(bar => {
+            const rows = reportLines.filter(row => row.bar === bar);
+            return { bar, expected: rows.reduce((sum, row) => sum + row.expected, 0), misses: rows.reduce((sum, row) => sum + row.misses, 0), extras: rows.reduce((sum, row) => sum + row.extras, 0), early: rows.reduce((sum, row) => sum + row.early, 0), late: rows.reduce((sum, row) => sum + row.late, 0) };
+          });
+          const classRhythmReport = [...new Set(matchingTargetReads.filter(item => item.classification === "reading" && item.rhythm).map(item => item.rhythm!))].sort().map(rhythm => {
+            const rows = matchingTargetReads.filter(item => item.classification === "reading" && item.rhythm === rhythm);
+            return { rhythm, count: rows.length, average: Math.round(rows.reduce((sum, item) => sum + item.accuracy, 0) / rows.length) };
+          });
+          const sharedEarScores = assignmentSubmissions.map(item => earScoreSummary(item.note)).filter((item): item is EarScoreSummary => item !== null);
+          const averageEarScore = sharedEarScores.length ? Math.round(sharedEarScores.reduce((sum, item) => sum + item.average, 0) / sharedEarScores.length) : null;
+          const path = assignment.activity as (typeof activities)[number][0];
+          const activityName = activities.find(([activityPath]) => activityPath === path)?.[1] ?? "Practice";
+          const assignmentHref = assignment.course_target ? `/sight-reading?courseAssignment=${encodeURIComponent(assignment.id)}` : path;
+          const ownReading = ownSubmission && assignment.course_target ? sightReadingResult(ownSubmission.note) : null;
+          const targetMetForLearner = assignment.course_target ? ownSubmission?.course_target_met === true : Boolean(ownSubmission);
+          return <li key={assignment.id}>
+            <strong>{assignment.title}</strong><p>{activityName}{assignment.due_at ? ` · Due ${new Date(`${assignment.due_at}T00:00:00`).toLocaleDateString()}` : ""}</p>
+            {assignment.instructions && <p>{assignment.instructions}</p>}
+            {assignment.course_target && <p className="teacher-classroom-reading-summary">Target · {assignment.course_target.title} · {assignment.course_target.level} · {assignment.course_target.meter} · {assignment.course_target.bpm} BPM · at least {assignment.course_target.minimumAccuracy}% first-reading accuracy.</p>}
+            {assignment.course_target_invalid && <p role="alert">This course step’s score target is invalid. Ask the teacher to republish it before submitting a completion.</p>}
+            {assignment.course_target && isOwner && <p className="teacher-classroom-reading-summary">Course target · {assignmentSubmissions.filter(item => item.course_target_met === true).length}/{roomMembers.length} met{averageReadingAccuracy === null ? " · no matching result codes" : ` · ${averageReadingAccuracy}% average accuracy`}</p>}
+            {!assignment.course_target && !assignment.course_target_invalid && assignment.activity === "/sight-reading" && <p className="teacher-classroom-reading-summary">Class status · {assignmentSubmissions.length}/{roomMembers.length} submitted{averageReadingAccuracy === null ? " · no result codes shared" : ` · ${averageReadingAccuracy}% average across ${scoredReads.length} shared result${scoredReads.length === 1 ? "" : "s"}`}</p>}
+            {isOwner && classRhythmReport.length > 0 && <details className="teacher-classroom-reading-summary"><summary>Class first-read accuracy by rhythm</summary><div className="teacher-classroom-table"><table><caption>Accuracy across submitted first reads</caption><thead><tr><th>Rhythm</th><th>Average</th><th>First reads</th></tr></thead><tbody>{classRhythmReport.map(row => <tr key={row.rhythm}><th>{row.rhythm}</th><td>{row.average}%</td><td>{row.count}</td></tr>)}</tbody></table></div></details>}
+            {isOwner && sharedSightReports.length > 0 && <details className="teacher-classroom-reading-summary"><summary>Opt-in sight-reading breakdown · {sharedSightReports.length} first-read reports</summary><p>Combined only from learners who included the optional report. Timing and note-level events remain private.</p><div className="teacher-classroom-table"><table><caption>Class misses and extras by drum voice</caption><thead><tr><th>Voice</th><th>Expected</th><th>Accuracy</th><th>Misses</th><th>Extras</th><th>Early</th><th>Late</th></tr></thead><tbody>{classVoiceReport.map(row => <tr key={row.voice}><th>{row.voice}</th><td>{row.expected}</td><td>{row.accuracy === null ? "—" : `${row.accuracy}%`}</td><td>{row.misses}</td><td>{row.extras}</td><td>{row.early}</td><td>{row.late}</td></tr>)}</tbody></table></div><div className="teacher-classroom-table"><table><caption>Class errors by measure</caption><thead><tr><th>Measure</th><th>Expected</th><th>Misses</th><th>Extras</th><th>Early</th><th>Late</th></tr></thead><tbody>{classBarReport.map(row => <tr key={row.bar}><th>{row.bar}</th><td>{row.expected}</td><td>{row.misses}</td><td>{row.extras}</td><td>{row.early}</td><td>{row.late}</td></tr>)}</tbody></table></div></details>}
+            {assignment.activity === "/ear-training" && <p className="teacher-classroom-reading-summary">Class status · {assignmentSubmissions.length}/{roomMembers.length} submitted{averageEarScore === null ? " · no Ear Training summaries shared" : ` · ${averageEarScore}% average across ${sharedEarScores.length} learner${sharedEarScores.length === 1 ? "" : "s"} who opted in`}</p>}
+            <Link href={assignmentHref} onClick={event => { if (!stageReadingTarget(assignment)) event.preventDefault(); }}>Open {assignment.course_target ? "assigned reading" : activityName}</Link>
+            {isOwner && <button type="button" className="button-secondary" onClick={() => void deleteAssignment(assignment)} disabled={busy}>Delete assignment</button>}
+            {isOwner ? <ul className="teacher-classroom-submissions">{assignmentSubmissions.map((submission) => { const read = sightReadingResult(submission.note); const ear = earScoreSummary(submission.note); const note = visibleSubmissionNote(submission.note); return <li key={submission.user_id}><strong>{roomMembers.find((member) => member.user_id === submission.user_id)?.display_name ?? "Learner"}</strong><span>{submission.course_target_met === true ? "Target met" : submission.course_target_met === false ? "Target not met yet" : "Submitted"} · {new Date(submission.submitted_at).toLocaleString()}</span>{read && <p>Sight reading · {read.accuracy}% accuracy · {read.score} score{read.level ? ` · ${read.level}` : ""}{read.meter ? ` · ${read.meter}` : ""}{read.rhythm ? ` · ${read.rhythm}` : ""}{read.bpm ? ` · ${read.bpm} BPM` : ""}</p>}{ear && <p>Ear Training · {ear.average}% recent average · {ear.best}% best · {ear.count} unassisted scores shared</p>}{note && <p>{note}</p>}</li>; })}{!assignmentSubmissions.length && <li>No submissions yet.</li>}</ul>
+            : <div className="teacher-classroom-submit">{ownSubmission && assignment.course_target && <p role="status">{ownSubmission.course_target_met ? "Course target met" : `Attempt saved · ${ownReading?.accuracy ?? "—"}% accuracy; target is ${assignment.course_target.minimumAccuracy}%.`}{queuedSubmission ? " · Waiting to sync" : ""}</p>}<label>{assignment.course_target ? "First-reading result code" : "Completion note (optional)"}<textarea value={submissionDrafts[assignment.id] ?? visibleSubmissionNote(ownSubmission?.note ?? "")} onChange={(event) => setSubmissionDrafts((current) => ({ ...current, [assignment.id]: event.target.value }))} maxLength={assignment.activity === "/sight-reading" ? 70000 : assignment.activity === "/ear-training" ? 360 : 500} rows={2} placeholder={assignment.course_target || assignment.activity === "/sight-reading" ? "Paste a DH-SUB1 result code to share your score." : undefined} /></label>{assignment.activity === "/ear-training" && <><label className="teacher-report-consent"><input type="checkbox" checked={shareEarScores[assignment.id] ?? Boolean(earScoreSummary(ownSubmission?.note ?? ""))} onChange={(event) => setShareEarScores((current) => ({ ...current, [assignment.id]: event.target.checked }))} /> Share my five most recent unassisted Ear Training scores with this classroom teacher.</label><small>Only the recent scores, their average, best, and count are shared. Timing details and practice history stay private. Uncheck this box and update the completion to remove the summary.</small></> }<button type="button" onClick={() => void submitCompletion(assignment)} disabled={busy}>{queuedSubmission ? "Update saved attempt" : ownSubmission ? assignment.course_target ? "Update scored attempt" : "Update completion" : assignment.course_target ? "Check and share result" : "Mark complete and share"}</button>{ownSubmission && !queuedSubmission && <span>Shared {new Date(ownSubmission.submitted_at).toLocaleString()}</span>}</div>}
+          </li>;
+        };
         return <article className="teacher-classroom-card" key={classroom.id}>
           <div className="teacher-classroom-heading"><div><h3>{classroom.name}</h3><p>{isOwner ? `Teacher · ${roomMembers.length} learner${roomMembers.length === 1 ? "" : "s"}` : `Learner · ${ownMembership?.display_name ?? "member"}`}</p></div>
             {isOwner ? <div className="teacher-classroom-actions"><button type="button" onClick={() => void rotateInvite(classroom)} disabled={busy}>Create new invite code</button><button type="button" className="button-secondary" onClick={() => void deleteClassroom(classroom)} disabled={busy}>Delete classroom</button></div> : <button type="button" className="button-secondary" onClick={() => void leaveClassroom(classroom)} disabled={busy}>Leave classroom</button>}
@@ -520,9 +783,10 @@ export function TeacherClassroomGroups() {
                 {courseSteps.map((step, index) => <fieldset className="teacher-course-step" key={step.id}>
                   <legend>Step {index + 1} of {courseSteps.length}</legend>
                   <label>Step title<input value={step.title} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, title: event.target.value } : item))} maxLength={80} required /></label>
-                  <label>Activity<select value={step.activity} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, activity: event.target.value as TeacherCourseActivity } : item))}>{activities.map(([path, label]) => <option key={path} value={path}>{label}</option>)}</select></label>
+                  <label>Activity<select value={step.activity} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, activity: event.target.value as TeacherCourseActivity, ...(event.target.value === "/sight-reading" ? {} : { sightReadingAssignmentCode: undefined }) } : item))}>{activities.map(([path, label]) => <option key={path} value={path}>{label}</option>)}</select></label>
                   <label>Instructions<textarea value={step.instructions} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, instructions: event.target.value } : item))} maxLength={1000} rows={2} /></label>
                   <label>Success criteria<textarea value={step.successCriteria} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, successCriteria: event.target.value } : item))} maxLength={400} rows={2} placeholder="Describe what a learner should be able to play or explain." /></label>
+                  {step.activity === "/sight-reading" && <><label>Exact scored reading exercise code<textarea value={step.sightReadingAssignmentCode ?? ""} onChange={event => setCourseSteps(current => current.map(item => item.id === step.id ? { ...item, sightReadingAssignmentCode: event.target.value.trim() || undefined } : item))} maxLength={25000} rows={3} placeholder="Paste a DH-SA1 assignment code created in Sight Reading." /></label><small>Create a seeded assignment in <Link href="/sight-reading">Sight Reading</Link>. Its meter, level, tempo, and minimum accuracy become this step’s measurable target.</small>{step.sightReadingAssignmentCode && (() => { const target = parseTeacherCourseReadingTarget(step.sightReadingAssignmentCode); return target ? <p>Target · {target.title} · {target.level} · {target.meter} · {target.bpm} BPM · at least {target.minimumAccuracy}% first-reading accuracy.</p> : <p role="alert">This code is invalid. Paste a complete DH-SA1 assignment code.</p>; })()}</>}
                   <div className="teacher-classroom-actions"><button type="button" className="button-secondary" onClick={() => moveCourseStep(index, -1)} disabled={busy || index === 0}>Move up</button><button type="button" className="button-secondary" onClick={() => moveCourseStep(index, 1)} disabled={busy || index === courseSteps.length - 1}>Move down</button><button type="button" className="button-secondary" onClick={() => setCourseSteps(current => current.length > 1 ? current.filter(item => item.id !== step.id) : current)} disabled={busy || courseSteps.length <= 1}>Remove step</button></div>
                 </fieldset>)}
                 <div className="teacher-classroom-actions"><button type="button" className="button-secondary" onClick={() => setCourseSteps(current => current.length < TEACHER_COURSE_MAX_STEPS ? [...current, { id: crypto.randomUUID(), title: "", activity: "/learn", instructions: "", successCriteria: "" }] : current)} disabled={busy || courseSteps.length >= TEACHER_COURSE_MAX_STEPS}>Add course step</button><label>Due date for all steps<input type="date" value={courseDueAt} onChange={event => setCourseDueAt(event.target.value)} /></label></div>
@@ -539,29 +803,74 @@ export function TeacherClassroomGroups() {
               <button type="submit" disabled={busy || !assignmentTitle.trim()}>Publish assignment</button>
             </form>
           </>}
-          <h4>Assignments · {roomAssignments.length}</h4>
-          {roomAssignments.length ? <ul className="teacher-classroom-assignment-list">{roomAssignments.map((assignment) => {
-            const ownSubmission = submissions.find((item) => item.assignment_id === assignment.id && item.user_id === user.id);
-            const assignmentSubmissions = submissions.filter((item) => item.assignment_id === assignment.id);
-            const scoredReads = assignmentSubmissions.map(item => sightReadingResult(item.note)).filter((item): item is NonNullable<ReturnType<typeof sightReadingResult>> => item !== null);
-            const averageReadingAccuracy = scoredReads.length ? Math.round(scoredReads.reduce((sum, item) => sum + item.accuracy, 0) / scoredReads.length) : null;
-            const sharedEarScores = assignmentSubmissions.map(item => earScoreSummary(item.note)).filter((item): item is EarScoreSummary => item !== null);
-            const averageEarScore = sharedEarScores.length ? Math.round(sharedEarScores.reduce((sum, item) => sum + item.average, 0) / sharedEarScores.length) : null;
-            const path = assignment.activity as (typeof activities)[number][0];
-            const activityName = activities.find(([activityPath]) => activityPath === path)?.[1] ?? "Practice";
-            return <li key={assignment.id}>
-              <strong>{assignment.title}</strong><p>{activityName}{assignment.due_at ? ` · Due ${new Date(`${assignment.due_at}T00:00:00`).toLocaleDateString()}` : ""}</p>
-              {assignment.instructions && <p>{assignment.instructions}</p>}
-              {assignment.activity === "/sight-reading" && <p className="teacher-classroom-reading-summary">Class status · {assignmentSubmissions.length}/{roomMembers.length} submitted{averageReadingAccuracy === null ? " · no result codes shared" : ` · ${averageReadingAccuracy}% average across ${scoredReads.length} shared result${scoredReads.length === 1 ? "" : "s"}`}</p>}
-              {assignment.activity === "/ear-training" && <p className="teacher-classroom-reading-summary">Class status · {assignmentSubmissions.length}/{roomMembers.length} submitted{averageEarScore === null ? " · no Ear Training summaries shared" : ` · ${averageEarScore}% average across ${sharedEarScores.length} learner${sharedEarScores.length === 1 ? "" : "s"} who opted in`}</p>}
-              <Link href={path}>Open {activityName}</Link>
-              {isOwner && <button type="button" className="button-secondary" onClick={() => void deleteAssignment(assignment)} disabled={busy}>Delete assignment</button>}
-              {isOwner ? <ul className="teacher-classroom-submissions">{assignmentSubmissions.map((submission) => { const read = sightReadingResult(submission.note); const ear = earScoreSummary(submission.note); const note = visibleSubmissionNote(submission.note); return <li key={submission.user_id}><strong>{roomMembers.find((member) => member.user_id === submission.user_id)?.display_name ?? "Learner"}</strong><span>Completed {new Date(submission.submitted_at).toLocaleString()}</span>{read && <p>Sight reading · {read.accuracy}% accuracy · {read.score} score{read.level ? ` · ${read.level}` : ""}{read.meter ? ` · ${read.meter}` : ""}{read.bpm ? ` · ${read.bpm} BPM` : ""}</p>}{ear && <p>Ear Training · {ear.average}% recent average · {ear.best}% best · {ear.count} unassisted scores shared</p>}{note && <p>{note}</p>}</li>; })}{!assignmentSubmissions.length && <li>No submissions yet.</li>}</ul>
-                : <div className="teacher-classroom-submit"><label>Completion note (optional)<textarea value={submissionDrafts[assignment.id] ?? visibleSubmissionNote(ownSubmission?.note ?? "")} onChange={(event) => setSubmissionDrafts((current) => ({ ...current, [assignment.id]: event.target.value }))} maxLength={assignment.activity === "/ear-training" ? 360 : 500} rows={2} placeholder={assignment.activity === "/sight-reading" ? "Paste a DH-SUB1 result code to share your score." : undefined} /></label>{assignment.activity === "/ear-training" && <><label className="teacher-report-consent"><input type="checkbox" checked={shareEarScores[assignment.id] ?? Boolean(earScoreSummary(ownSubmission?.note ?? ""))} onChange={(event) => setShareEarScores((current) => ({ ...current, [assignment.id]: event.target.checked }))} /> Share my five most recent unassisted Ear Training scores with this classroom teacher.</label><small>Only the recent scores, their average, best, and count are shared. Timing details and practice history stay private. Uncheck this box and update the completion to remove the summary.</small></> }<button type="button" onClick={() => void submitCompletion(assignment)} disabled={busy}>{ownSubmission ? "Update completion" : "Mark complete and share"}</button>{ownSubmission && <span>Shared {new Date(ownSubmission.submitted_at).toLocaleString()}</span>}</div>}
-            </li>;
-          })}</ul> : <p>No assignments yet.</p>}
+          <h4>Courses and assignments · {roomAssignments.length}</h4>
+          {roomAssignments.length ? <ul className="teacher-classroom-assignment-list">
+            {courseGroups.map(({ meta, assignments: courseAssignments }) => {
+              const courseSteps = courseAssignments.map(assignment => ({ assignment, meta: courseAssignmentMeta(assignment) })).sort((a, b) => (a.meta?.step ?? 0) - (b.meta?.step ?? 0));
+              const savedOffline = offlineCoursePacks.some(course => course.classroom_id === classroom.id && course.course_id === meta.id && course.course_revision === meta.revision);
+              const isComplete = (assignment: Assignment, submission?: Submission) => assignment.course_target_invalid ? false : assignment.course_target ? submission?.course_target_met === true : Boolean(submission);
+              const ownStepSubmissions = courseAssignments.map(assignment => pendingCourseSubmissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id) ?? submissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id));
+              const learnerCompleteCount = courseAssignments.filter((assignment, index) => isComplete(assignment, ownStepSubmissions[index])).length;
+              const nextAssignment = courseAssignments.find((assignment, index) => !isComplete(assignment, ownStepSubmissions[index]));
+              const learnerContinueHref = nextAssignment?.course_target ? `/sight-reading?courseAssignment=${encodeURIComponent(nextAssignment.id)}` : nextAssignment?.activity ?? "/learn";
+              const learnerProgress = roomMembers.length ? roomMembers.map(member => {
+                const done = courseAssignments.filter(assignment => isComplete(assignment, submissions.find(item => item.assignment_id === assignment.id && item.user_id === member.user_id))).length;
+                return done / Math.max(1, courseAssignments.length);
+              }) : [];
+              const averageProgress = learnerProgress.length ? Math.round(learnerProgress.reduce((sum, value) => sum + value, 0) / learnerProgress.length * 100) : 0;
+              const completeLearners = learnerProgress.filter(value => value >= 1).length;
+              return <li className="teacher-classroom-course" key={`${meta.id}:${meta.revision}`}>
+                <div className="teacher-classroom-course-heading"><strong>{meta.title} · v{meta.revision}</strong><span>{courseAssignments.length} steps</span></div>
+                {isOwner ? <><p className="teacher-classroom-reading-summary">Class progress · {averageProgress}% of steps complete on average · {completeLearners}/{roomMembers.length} learners finished the course.</p><details><summary>Step progress and learning evidence</summary><ol>{courseSteps.map(({ assignment, meta: stepMeta }) => {
+                  const results = submissions.filter(item => item.assignment_id === assignment.id);
+                  const complete = results.filter(item => !assignment.course_target_invalid && (assignment.course_target ? item.course_target_met === true : true)).length;
+                  const reads = assignment.course_target_invalid || assignment.activity !== "/sight-reading" ? [] : assignment.course_target
+                    ? results.map(item => matchingCourseReadingResult(item.note, assignment.course_target!)).filter((item): item is SightReadingResult => item !== null)
+                    : results.map(item => sightReadingResult(item.note)).filter((item): item is SightReadingResult => item !== null);
+                  const averageAccuracy = reads.length ? Math.round(reads.reduce((sum, item) => sum + item.accuracy, 0) / reads.length) : null;
+                  return <li key={assignment.id}>Step {stepMeta?.step ?? 0} · {assignment.title.replace(/^.*? · \d+\/\d+ · /, "")} · {complete}/{roomMembers.length} complete{averageAccuracy !== null ? ` · ${averageAccuracy}% average accuracy across ${reads.length} results` : ""}</li>;
+                })}</ol></details></>
+                  : <><p>{learnerCompleteCount}/{courseAssignments.length} steps complete{nextAssignment?.due_at ? ` · Next due ${new Date(`${nextAssignment.due_at}T00:00:00`).toLocaleDateString()}` : ""}</p>{nextAssignment ? <Link className="button" href={learnerContinueHref} onClick={event => { if (!stageReadingTarget(nextAssignment)) event.preventDefault(); }}>Continue · Step {courseAssignmentMeta(nextAssignment)?.step ?? 1}: {nextAssignment.title.replace(/^.*? · \d+\/\d+ · /, "")}</Link> : <p role="status">Course complete.</p>}<button type="button" className="button-secondary" onClick={() => saveCourseForOffline(classroom, meta, courseAssignments)}>{savedOffline ? "Refresh saved offline course" : "Save course for offline use"}</button></>}
+                <details><summary>View {courseAssignments.length} course steps</summary><ul className="teacher-classroom-assignment-list">{courseAssignments.map(assignment => renderAssignment(assignment))}</ul></details>
+              </li>;
+            })}
+            {standaloneAssignments.map(assignment => renderAssignment(assignment))}
+          </ul> : <p>No assignments yet.</p>}
         </article>;
       })}
+      {offlineCoursePacks.length > 0 && <section className="teacher-offline-course-packs" aria-labelledby="teacher-offline-courses-title">
+        <h3 id="teacher-offline-courses-title">Saved courses on this device</h3>
+        <p>Course directions, assigned reading scores, and your own saved submissions are stored locally. The activity pages open without a connection when the core offline app download is available. <Link href="/progress">Open Progress to download the core offline pages.</Link></p>
+        {offlineCoursePacks.map(course => {
+          const courseAssignments = [...course.assignments].sort((a, b) => a.course_step - b.course_step);
+          const completedCount = courseAssignments.filter(assignment => {
+            const submission = pendingCourseSubmissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id) ?? course.submissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id);
+            return assignment.course_target ? submission?.course_target_met === true : Boolean(submission);
+          }).length;
+          return <article className="teacher-classroom-course" key={`${course.classroom_id}:${course.course_id}:${course.course_revision}`}>
+            <div className="teacher-classroom-course-heading"><strong>{course.course_title} · v{course.course_revision}</strong><span>{course.classroom_name}</span></div>
+            <p>{completedCount}/{courseAssignments.length} steps complete · Saved {new Date(course.saved_at).toLocaleDateString()}</p>
+            <ol className="teacher-offline-course-steps">{courseAssignments.map(cached => {
+              const assignment = cached as Assignment;
+              const queued = pendingCourseSubmissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id);
+              const ownSubmission = queued ?? course.submissions.find(item => item.assignment_id === assignment.id && item.user_id === user.id);
+              const target = assignment.course_target;
+              const href = target ? `/sight-reading?courseAssignment=${encodeURIComponent(assignment.id)}` : assignment.activity;
+              return <li key={assignment.id}>
+                <strong>Step {assignment.course_step} · {assignment.title.replace(/^.*? · \d+\/\d+ · /, "")}</strong>
+                {assignment.due_at && <span>Due {new Date(`${assignment.due_at}T00:00:00`).toLocaleDateString()}</span>}
+                {assignment.instructions && <p>{assignment.instructions}</p>}
+                {target && <p>{target.level} · {target.meter} · {target.bpm} BPM · target {target.minimumAccuracy}% first-reading accuracy.</p>}
+                <Link href={href} onClick={event => { if (!stageReadingTarget(assignment)) event.preventDefault(); }}>Open {target ? "assigned reading" : activities.find(([path]) => path === assignment.activity)?.[1] ?? "activity"}</Link>
+                <label>{target ? "First-reading result code" : "Completion note (optional)"}<textarea maxLength={500} rows={2} value={submissionDrafts[assignment.id] ?? visibleSubmissionNote(ownSubmission?.note ?? "")} onChange={event => setSubmissionDrafts(current => ({ ...current, [assignment.id]: event.target.value }))} placeholder={target ? "Paste the DH-SUB1 code from this assigned reading." : undefined} /></label>
+                {ownSubmission && <p role="status">{target ? ownSubmission.course_target_met ? "Target met" : "Attempt saved · target not met yet" : "Completion saved"}{queued ? " · Waiting to sync" : ""}</p>}
+                <button type="button" onClick={() => void submitCompletion(assignment)} disabled={busy}>{queued ? "Update saved result" : ownSubmission ? "Update result" : target ? "Check and save result" : "Save completion"}</button>
+              </li>;
+            })}</ol>
+            <button type="button" className="button-secondary" onClick={() => deleteOfflineCourse(course)} disabled={busy}>Remove offline course</button>
+          </article>;
+        })}
+      </section>}
     </> : <p>Sign in with the existing account panel to access your classrooms. You can leave classroom membership at any time.</p>}
     <p className="teacher-classroom-note">Classroom membership requires an explicit confirmation. The app records consent time, but it cannot verify a learner’s age or guardian permission. Teachers can remove members; removal deletes that learner’s classroom submissions.</p>
     <p role="status" aria-live="polite">{message || (loading ? "Loading classroom data…" : "")}</p>

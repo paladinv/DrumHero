@@ -58,7 +58,14 @@ export function playabilityHints(part:DrumPart) {
     const messages:string[]=[];
     const occupied=new Map<DrumLimb,SongPartHit[]>();
     for(const hit of hits){const limb=limbFor(hit);occupied.set(limb,[...(occupied.get(limb)??[]),hit]);}
-    for(const [limb,assigned] of occupied)if(assigned.length>1)messages.push(`${assigned.length} simultaneous hits are assigned to the ${limb.replace('-', ' ')}; move one to another limb or stagger the notes.`);
+    const overloaded = [...occupied].filter(([, assigned]) => assigned.length > 1);
+    if (overloaded.length === 1) {
+      const [limb, assigned] = overloaded[0]!;
+      messages.push(`${assigned.length} simultaneous hits are assigned to the ${limb.replace('-', ' ')}; move one to another limb or stagger the notes.`);
+    } else if (overloaded.length > 1) {
+      const limbs = overloaded.map(([limb]) => limb.replace('-', ' ')).join(' and ');
+      messages.push(`Simultaneous hits compete for both ${limbs}; move notes to other limbs or stagger them.`);
+    }
     if(hits.some(h=>h.instrument==='hihat')&&hits.some(h=>h.instrument==='openhat'))messages.push('Open and closed hi-hat coincide; closing the hat will choke it.');
     return messages.map((message,index)=>({id:`${step}:${index}:${hits.map(key).join(',')}`,step,message}));
   });

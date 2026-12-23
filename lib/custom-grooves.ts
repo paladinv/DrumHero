@@ -1,4 +1,4 @@
-import { SONG_INSTRUMENTS, TRAINER_VOICES, type Groove, type SongPartHit, type TrainerVoice } from "./types";
+import { SONG_INSTRUMENTS, TRAINER_VOICES, type Groove, type SongPartHit, type TrainerMeasureMap, type TrainerVoice } from "./types";
 
 export const CUSTOM_GROOVES_KEY = "drum-hero:custom-grooves:v1";
 export const CUSTOM_GROOVES_EVENT = "drum-hero:custom-grooves-change";
@@ -23,6 +23,8 @@ export function parseCustomGrooves(raw: string | null): Groove[] {
       const cells = candidate.beats && candidate.subdivision ? Math.ceil(candidate.beats * candidate.subdivision / 4) : 0;
       const trainerFillStepRanges = candidate.trainerFillStepRanges;
       const validFillRanges = trainerFillStepRanges === undefined || (Array.isArray(trainerFillStepRanges) && trainerFillStepRanges.length <= 16 && trainerFillStepRanges.every((range) => Array.isArray(range) && range.length === 2 && Number.isInteger(range[0]) && Number.isInteger(range[1]) && range[0] >= 0 && range[1] > range[0] && range[1] <= cells));
+      const trainerMeasures = candidate.trainerMeasures;
+      const validTrainerMeasures = trainerMeasures === undefined || (Array.isArray(trainerMeasures) && trainerMeasures.length > 0 && trainerMeasures.length <= 64 && trainerMeasures.every((measure, index) => measure && Number.isInteger(measure.startStep) && Number.isInteger(measure.stepCount) && measure.stepCount > 0 && measure.startStep === (index === 0 ? 0 : trainerMeasures[index - 1]!.startStep + trainerMeasures[index - 1]!.stepCount) && typeof measure.meter === "string" && /^(?:[1-9]|[12]\d|3[0-2])\/(?:2|4|8|16)$/.test(measure.meter) && Number.isFinite(measure.bpm) && measure.bpm >= 40 && measure.bpm <= 220) && trainerMeasures.reduce((sum, measure) => sum + measure.stepCount, 0) === cells);
       if (typeof candidate.id !== "string" || !candidate.id.startsWith("custom-") || seen.has(candidate.id) ||
           typeof candidate.name !== "string" || !candidate.name.trim() || candidate.name.length > 60 ||
           typeof candidate.description !== "string" || typeof candidate.style !== "string" ||
@@ -30,7 +32,7 @@ export function parseCustomGrooves(raw: string | null): Groove[] {
           !Number.isFinite(candidate.beats) || candidate.beats! <= 0 || cells < 1 || cells > 2048 ||
           !["Beginner", "Intermediate", "Advanced"].includes(candidate.level ?? "") ||
           !Number.isFinite(candidate.defaultBpm) || candidate.defaultBpm! < 40 || candidate.defaultBpm! > 200 ||
-          !Array.isArray(candidate.hits) || candidate.hits.length > 2048 || !validFillRanges ||
+          !Array.isArray(candidate.hits) || candidate.hits.length > 2048 || !validFillRanges || !validTrainerMeasures ||
           (candidate.tupletLabel !== undefined && (typeof candidate.tupletLabel !== "string" || candidate.tupletLabel.length > 20)) ||
           (candidate.tupletGroupSteps !== undefined && (!Number.isInteger(candidate.tupletGroupSteps) || candidate.tupletGroupSteps! < 1 || candidate.tupletGroupSteps! > cells))) return [];
       const hits = candidate.hits.filter((hit) => Boolean(hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < cells && voices.includes(hit.instrument) && (hit.sticking === undefined || hit.sticking === "R" || hit.sticking === "L") && (hit.articulation === undefined || ["flam", "drag", "buzz"].includes(hit.articulation)) && (hit.grace === undefined || hit.grace === true) && (hit.velocityTarget === undefined || Number.isFinite(hit.velocityTarget) && hit.velocityTarget >= 1 && hit.velocityTarget <= 127) && (hit.tuplet === undefined || hit.tuplet && Number.isInteger(hit.tuplet.actualNotes) && hit.tuplet.actualNotes >= 2 && hit.tuplet.actualNotes <= 32 && Number.isInteger(hit.tuplet.normalNotes) && hit.tuplet.normalNotes >= 1 && hit.tuplet.normalNotes <= 32 && hit.tuplet.actualNotes !== hit.tuplet.normalNotes)))
@@ -54,6 +56,7 @@ export function parseCustomGrooves(raw: string | null): Groove[] {
         feel: candidate.feel === "triplet" ? "triplet" : "straight",
         tags: Array.isArray(candidate.tags) ? candidate.tags.filter((tag): tag is string => typeof tag === "string").slice(0,12).map(tag=>tag.slice(0,40)) : [],
         ...(Array.isArray(trainerFillStepRanges) ? { trainerFillStepRanges: trainerFillStepRanges.map(range => [range[0], range[1]] as [number, number]) } : {}),
+        ...(Array.isArray(trainerMeasures) ? { trainerMeasures: trainerMeasures.map((measure): TrainerMeasureMap => ({ ...measure })) } : {}),
         ...(candidate.tupletLabel ? { tupletLabel: candidate.tupletLabel } : {}),
         ...(candidate.tupletGroupSteps ? { tupletGroupSteps: candidate.tupletGroupSteps } : {}),
         songPattern: candidate.songPattern && Array.isArray(candidate.songPattern.hits) && candidate.songPattern.hits.length <= 256 && candidate.songPattern.hits.every(hit => hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < cells && SONG_INSTRUMENTS.includes(hit.instrument)) ? { hits: candidate.songPattern.hits.map((hit): SongPartHit => ({ step:hit.step,instrument:hit.instrument,accent:hit.accent===true, velocity: typeof hit.velocity === "number" && Number.isFinite(hit.velocity) ? Math.max(1,Math.min(127,Math.round(hit.velocity))) : undefined,ghost:hit.ghost===true,sticking:hit.sticking==="R"||hit.sticking==="L"?hit.sticking:undefined,articulation:["normal","flam","drag","buzz","roll","choke","foot-splash"].includes(hit.articulation??"")?hit.articulation:undefined,timingOffsetMs:typeof hit.timingOffsetMs==="number"&&Number.isFinite(hit.timingOffsetMs)?Math.max(-1000,Math.min(1000,hit.timingOffsetMs)):undefined })) } : undefined,

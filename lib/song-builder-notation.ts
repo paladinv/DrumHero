@@ -47,7 +47,8 @@ export function notationStaffStepAtPoint(bars:ArrangementBar[],page:number,optio
 }
 
 export function meterBeamGroups(meter:string,durationHint=4):number[]{
-  return meterGroupQuarterBeats(meter).map(group=>group/meterQuarterScale(meter,durationHint));
+  void durationHint;
+  return meterGroupQuarterBeats(meter);
 }
 export function notationQuarterScale(bar:ArrangementBar){
   const signature=bar.meter.match(/(\d+)\s*\/\s*(\d+)/),numerator=Number(signature?.[1]??4),denominator=Number(signature?.[2]??4);

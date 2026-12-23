@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { DEFAULT_SIGHT_SETTINGS, SIGHT_LEARNING_PATH, createSightBarDrill, generateSightExercise, matchingSightGoalAttempts, nextSightLearningPathStep, normalizeSightSettings, parseSightGoal, parseSightHistory, recommendSightSettings, scoreSightAttempt, sightClassification, sightDuration, sightExerciseMeters, sightFingerprint, sightMeters, sightNotationBars, sightTotalSteps, sightArticulationVoice, weakestSightBar, type SightAttempt, type SightGoal, type SightSettings } from '../../lib/sight-reading';
+import { DEFAULT_SIGHT_SETTINGS, SIGHT_LEARNING_PATH, createSightBarDrill, generateSightExercise, matchingSightGoalAttempts, nextSightLearningPathStep, normalizeSightSettings, parseSightGoal, parseSightHistory, recommendSightSettings, scoreSightAttempt, sightClassification, sightDuration, sightExerciseMeters, sightFingerprint, sightMeters, sightNotationBars, sightTotalSteps, sightArticulationVoice, sightMeterBeats, weakestSightBar, type SightAttempt, type SightGoal, type SightSettings } from '../../lib/sight-reading';
 import { parseLocalBackup } from '../../lib/local-backup';
 import { learnerStorageKey } from '../../lib/learner-profiles';
 const settings = DEFAULT_SIGHT_SETTINGS;
@@ -36,7 +36,7 @@ describe('sight reading', () => {
         expect(exercise.version).toBe(2);
         expect(meters).toHaveLength(exercise.settings.bars);
         expect(meters.every((meter, index) => index === 0 || meter !== meters[index - 1])).toBe(true);
-        expect(sightDuration(exercise)).toBe(meters.reduce((sum, meter) => sum + (meter === '7/8' ? 3.5 : Number(meter[0])), 0) * 60000 / exercise.settings.bpm);
+        expect(sightDuration(exercise)).toBe(meters.reduce((sum, meter) => sum + sightMeterBeats(meter), 0) * 60000 / exercise.settings.bpm);
         expect(exercise.hits.every(hit => Number.isInteger(hit.step) && hit.step >= 0 && hit.step < sightTotalSteps(exercise))).toBe(true);
       }
     }

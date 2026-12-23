@@ -639,7 +639,7 @@
       "density": "light"
     },
     "seed": 24681357,
-    "fingerprint": "3/4-4/4-3/4-4/4:8:2/hihat/0,4/hihat/0,10/snare/0,16/hihat/0,18/hihat/0,22/hihat/0,24/snare/0,26/kick/0,26/hihat/1"
+    "fingerprint": "3/4-2/4-4/4-3/4:8:2/hihat/0,4/hihat/0,6/snare/0,12/hihat/0,14/hihat/0,16/kick/0,16/hihat/0,20/hihat/0,22/snare/0"
   },
   {
     "settings": {
@@ -675,6 +675,6 @@
       "density": "balanced"
     },
     "seed": 654321,
-    "fingerprint": "4/4-7/8-3/4-7/8:16:4/snare/0,7/snare/1,9/crash/0,10/hihat/1/ride,13/snare/0,14/hihat/0,26/tom/1,29/hihat/1/ride,30/hihat/0/ride,34/snare/0,35/crash/0,37/tom/0,40/crash/1,46/kick/0,46/tom/1,49/hihat/0/ride,50/kick/0,50/crash/0,53/hihat/1,54/tom/0,55/crash/1"
+    "fingerprint": "4/4-9/8-6/8-9/8:16:4/snare/0,7/snare/1,9/crash/0,10/hihat/1/ride,13/snare/0,14/hihat/0,26/tom/1,29/hihat/1/ride,30/snare/0,32/tom/0,33/crash/0,34/hihat/0/ride,38/snare/0,39/crash/0,41/tom/0,44/crash/1,50/kick/0,50/tom/1,53/hihat/0/ride,54/kick/0,54/crash/0,57/hihat/1,58/tom/0,59/crash/1,61/hihat/0,63/crash/0"
   }
 ]

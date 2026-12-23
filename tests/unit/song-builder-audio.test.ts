@@ -1,17 +1,30 @@
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import { createDrumAudio } from '@/lib/audio';
 class Node {
-  gain={value:1,setValueAtTime:vi.fn(),cancelScheduledValues:vi.fn(),linearRampToValueAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn()};
+  gain={value:1,setValueAtTime:vi.fn(),setTargetAtTime:vi.fn(),cancelScheduledValues:vi.fn(),linearRampToValueAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn()};
+  frequency={value:0,setTargetAtTime:vi.fn()};
+  threshold={value:0,setTargetAtTime:vi.fn()};
+  ratio={value:0,setTargetAtTime:vi.fn()};
+  knee={value:0,setTargetAtTime:vi.fn()};
+  attack={value:0};
+  release={value:0};
+  numberOfChannels=2;
+  type='';
   pan={setValueAtTime:vi.fn()};
   playbackRate={setValueAtTime:vi.fn()};
   buffer:unknown;
   start=vi.fn();stop=vi.fn();connect=vi.fn(()=>this);
+  getChannelData(length=256){return new Float32Array(length);}
 }
 let sources:Node[]=[];
 class Context {
-  currentTime=10;destination={};
+  currentTime=10;sampleRate=44100;destination={};
   createBufferSource(){const node=new Node();sources.push(node);return node;}
   createGain(){return new Node();}
+  createBiquadFilter(){return new Node();}
+  createDynamicsCompressor(){return new Node();}
+  createConvolver(){return new Node();}
+  createBuffer(channels:number,length:number){const buffer=new Node();buffer.numberOfChannels=channels;buffer.getChannelData=()=>new Float32Array(length);return buffer;}
   createStereoPanner(){return new Node();}
   decodeAudioData(){return Promise.resolve({duration:1});}
   resume(){return Promise.resolve();}

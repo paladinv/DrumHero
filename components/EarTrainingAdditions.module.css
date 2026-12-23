@@ -1,0 +1,13 @@
+.panel{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px;padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}.panel>*{min-width:0}
+.panel h3,.panel p{margin:0}.panel>p{max-width:78ch;color:var(--muted);line-height:1.5}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));min-width:0;gap:10px;align-items:end}
+.controls label{display:grid;gap:5px;font-size:.8rem;font-weight:700}.controls :is(input,select){width:100%;min-width:0;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit}
+.value{display:block;min-height:2.2rem;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--paper);font-weight:600}
+.hint{padding:9px 11px;border-left:3px solid var(--coral);background:var(--theme-bg-soft,var(--paper));font-size:.84rem}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.actions p{color:var(--muted)}
+.context{display:grid;min-width:0;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.context summary{font-weight:750;cursor:pointer}.context>p{font-size:.82rem;color:var(--muted)}
+.libraryGrid{display:grid;grid-template-columns:minmax(190px,.8fr) minmax(0,2fr);gap:14px;align-items:start}
+.list{display:grid;gap:6px;max-height:480px;overflow:auto;list-style:none;padding:0;margin:0}.list button{display:grid;gap:4px;width:100%;text-align:left;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--ink);font:inherit;cursor:pointer}.list small{color:var(--muted)}.list .selected{border-color:var(--coral);box-shadow:0 0 0 1px var(--coral)}
+.performanceCard{display:grid;gap:9px;min-width:0}.performanceCard h4,.performanceCard p{margin:0}.performanceCard p{font-size:.85rem;line-height:1.45}.performanceCard audio{width:100%}.performanceCard a{color:var(--link,var(--coral-dark))}
+.result{display:grid;gap:8px;width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--theme-bg-soft,var(--paper))}.result>p{font-size:.84rem}
+@media(max-width:700px){.libraryGrid{grid-template-columns:1fr}.list{max-height:250px}}

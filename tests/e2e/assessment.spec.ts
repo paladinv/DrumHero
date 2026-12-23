@@ -5,8 +5,16 @@ const draftKey='drum-hero:assessment-draft:v1';
 async function begin(page: import('@playwright/test').Page) {
   await page.goto('/assessment');
   await page.getByRole('button',{name:'Enable sound and check input',exact:true}).click();
-  await expect(page.getByRole('status').last()).toContainText('Strike a pad');
-  await page.getByRole('button',{name:'snare · F',exact:true}).dispatchEvent('pointerdown');
+  const status=page.getByRole('status').last();
+  await expect(status).toContainText('now strike');
+  for(let attempt=0;attempt<5;attempt++){
+   const message=await status.innerText();
+   const voice=message.match(/now strike ([a-z]+)/i)?.[1];
+   if(!voice)break;
+   await page.getByRole('button',{name:new RegExp(`^${voice} ·`,'i')}).dispatchEvent('pointerdown');
+  }
+  await expect(status).toContainText('Input check complete');
+  await page.getByLabel('I heard each expected drum sound for its label').check();
   await page.getByRole('button',{name:'Begin assessment',exact:true}).click();
 }
 test.describe('initial skill assessment',()=>{
@@ -67,13 +75,14 @@ test.describe('initial skill assessment',()=>{
  test('MIDI disconnect pauses and preserves the current probe',async({page})=>{
   await page.addInitScript(()=>{
    const input={id:'assessment-kit',name:'Test kit',state:'connected',onmidimessage:null as null|((event:{data:Uint8Array;timeStamp:number})=>void)};
-   const access={inputs:new Map([['assessment-kit',input]]),onstatechange:null as null|(()=>void)};
+   const access={inputs:new Map([['assessment-kit',input]]),outputs:new Map(),onstatechange:null as null|(()=>void)};
    Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>access,configurable:true});
-   Object.assign(window,{assessmentMidiHit:()=>input.onmidimessage?.({data:new Uint8Array([0x99,38,90]),timeStamp:performance.now()}),assessmentDisconnect:()=>{input.state='disconnected';access.inputs.clear();access.onstatechange?.();}});
+   Object.assign(window,{assessmentMidiHit:(note:number)=>input.onmidimessage?.({data:new Uint8Array([0x99,note,90]),timeStamp:performance.now()}),assessmentDisconnect:()=>{input.state='disconnected';access.inputs.clear();access.onstatechange?.();}});
   });
   await page.goto('/assessment');await page.getByRole('combobox',{name:'Input',exact:true}).selectOption('midi');await page.getByRole('button',{name:'Connect MIDI'}).click();
-  await page.getByRole('button',{name:'Enable sound and check input'}).click();await expect(page.getByRole('status').last()).toContainText('Strike a pad');
-  await page.evaluate(()=>{(window as unknown as {assessmentMidiHit:()=>void}).assessmentMidiHit();});await page.getByRole('button',{name:'Begin assessment'}).click();await page.getByRole('button',{name:'Demonstrate and play'}).click();
+  await page.getByRole('button',{name:'Enable sound and check input'}).click();const status=page.getByRole('status').last();await expect(status).toContainText('now strike');
+  for(let attempt=0;attempt<5;attempt++){const voice=(await status.innerText()).match(/now strike ([a-z]+)/i)?.[1];if(!voice)break;const note=({kick:36,snare:38,hihat:42} as Record<string,number>)[voice.toLowerCase()];if(note===undefined)throw new Error(`No MIDI test note is mapped for ${voice}`);await page.evaluate(note=>{(window as unknown as {assessmentMidiHit:(value:number)=>void}).assessmentMidiHit(note);},note);}
+  await expect(status).toContainText('Input check complete');await page.getByLabel('I heard each expected drum sound for its label').check();await page.getByRole('button',{name:'Begin assessment'}).click();await page.getByRole('button',{name:'Demonstrate and play'}).click();
   await page.evaluate(()=>{(window as unknown as {assessmentDisconnect:()=>void}).assessmentDisconnect();});await expect(page.getByRole('button',{name:'Restart interrupted probe'})).toBeVisible();expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBeNull();
  });
  test('learner change resets an active assessment without leaking results',async({page})=>{

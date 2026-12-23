@@ -38,7 +38,7 @@ export function TrainerMusicXmlImport({ disabled = false, onImport }: { disabled
     let totalBeats = first.beats;
     for (let index = firstMeasure; index < preview.measures.length && options.length < 8; index += 1) {
       const next = preview.measures[index]!;
-      if (next.meter !== first.meter || next.bpm !== first.bpm || totalBeats + next.beats > 32) break;
+      if (totalBeats + next.beats > 32) break;
       totalBeats += next.beats;
       options.push(index + 1);
     }
@@ -140,7 +140,7 @@ export function TrainerMusicXmlImport({ disabled = false, onImport }: { disabled
       {previewResult && <p>{previewResult.noteCount} mapped note events · {previewResult.ignoredNoteCount} ignored events · measures {previewResult.firstMeasure}–{previewResult.lastMeasure} · {previewResult.pattern.meter} · {previewResult.pattern.subdivision}-step grid</p>}
       {preview.warnings.length > 0 && <details><summary>Source score findings · {preview.warnings.length}</summary><ul>{preview.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></details>}
       {previewResult?.warnings.length ? <div className="trainer-musicxml-warnings" role="status"><strong>Review before practice</strong><ul>{previewResult.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></div> : null}
-      <p>Import one to eight contiguous measures that share a meter and tempo, up to 32 beats. The source view uses recognized MusicXML drum labels; the practice view shows your chosen mapping. Time signatures, supported note positions, accents, and detected R/L sticking appear in both. Grace notes, ties, ornaments, and unsupported details are called out for source-score review.</p>
+      <p>Import one to eight contiguous measures, up to 32 beats. Measure-specific meter and tempo changes stay in the passage. The source view uses recognized MusicXML drum labels; the practice view shows your chosen mapping. Time signatures, supported note positions, accents, and detected R/L sticking appear in both. Grace notes, ties, ornaments, and unsupported details are called out for source-score review.</p>
       <div className="transport"><button type="button" disabled={disabled || !previewResult} onClick={importMeasure}>Add this passage to Trainer</button><button type="button" className="button-secondary" onClick={() => { setPreview(null); setError(""); clearScoreCorrections(); }}>Close preview</button></div>
     </div>}
   </details>;

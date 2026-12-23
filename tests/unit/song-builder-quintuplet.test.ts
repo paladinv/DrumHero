@@ -16,7 +16,8 @@ describe('quintuplet editing and import', () => {
     const saved=partToSavedGroove(quintuplet(),'Five','',false); const parsed=parseCustomGrooves(JSON.stringify([saved]));
     expect(grooveToPart(parsed[0],100).subdivision).toBe(20); expect(grooveToPart(parsed[0],100).hits.map(hit=>hit.step)).toEqual([0,1,2,3,4]);
     const odd={...quintuplet(),beats:3.5,meter:'7/8'}; expect(normalizeSong({...source,sections:[{...source.sections[0],parts:[odd]}]})?.sections[0].parts[0].beats).toBe(3.5);
-    expect(previewGridChange({...odd,subdivision:8},20).error).toBe('');
+    const conversionSource={...odd,subdivision:8 as const}; const conversion=previewGridChange(conversionSource,20);
+    expect(conversion.error).not.toBe(''); expect(conversion.part).toBe(conversionSource);
     expect(parseCustomGrooves(JSON.stringify([partToSavedGroove(odd,'Odd five','',false)]))[0].beats).toBe(3.5);
   });
   it('plays five evenly spaced hits and exports exact quintuplet notation', async () => {

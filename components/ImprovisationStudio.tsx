@@ -33,6 +33,10 @@ import { ImprovisationKitEditor } from './ImprovisationKitEditor';
 import { ImprovisationVocabulary } from './ImprovisationVocabulary';
 import { ImprovisationMotifNotebook, type SavedImprovisationMotif } from './ImprovisationMotifNotebook';
 import { ImprovisationReviewQueue } from './ImprovisationReviewQueue';
+import { ImprovisationAcousticInput } from './ImprovisationAcousticInput';
+import { ImprovisationLiveLooper } from './ImprovisationLiveLooper';
+import { ImprovisationTakeComp } from './ImprovisationTakeComp';
+import { ImprovisationGoals } from './ImprovisationGoals';
 import { createImprovisationSongProject, IMPROVISATION_SONG_TRANSFER_KEY } from '@/lib/improvisation-song-builder';
 
 
@@ -67,6 +71,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const [assignment, setAssignment] = useState<{ id: string; stepId: string } | null>(null);
   const roundAssignment = useRef<{ id: string; stepId: string } | null>(null);
   const [input, setInput] = useState<ImprovisationInput>('keyboard');
+  const [microphoneReady, setMicrophoneReady] = useState(false), [acousticVoice, setAcousticVoice] = useState<TrainerVoice>('snare');
   const [remotePlayer, setRemotePlayer] = useState<RemotePlayer | null>(null);
   const remoteDuet = useRef<RemoteDuetHandle>(null), remotePrepared = useRef(false), remoteStartTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [position, setPosition] = useState(idlePosition);
@@ -91,6 +96,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const adaptivePhraseRef = useRef(-1);
   const drummerSettingsRef = useRef<ImprovisationSettings[]>([]);
   const spoken = useRef('');
+  const lastHapticMarker = useRef('');
   const transport = useRef<ImprovisationTransport | null>(null);
   const hits = useRef<ImprovisationHit[]>([]);
   const pendingRetake = useRef<{ take: ImprovisationTake; phrase: number; bar: number } | null>(null);
@@ -112,6 +118,24 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const active = ['loading', 'count-in', 'partner', 'player', 'paused'].includes(position.phase);
   const running = ['count-in', 'partner', 'player'].includes(position.phase);
   const remoteInputLocked = remotePlayer !== null && active && position.phase !== 'paused';
+
+  const setMicrophoneActive = useCallback((enabled: boolean) => {
+    setMicrophoneReady(enabled);
+    setInput(current => enabled ? 'microphone' : current === 'microphone' ? 'keyboard' : current);
+  }, []);
+  useEffect(() => {
+    if (!settings.haptics || !running || !('vibrate' in navigator)) {
+      if ('vibrate' in navigator) navigator.vibrate(0);
+      lastHapticMarker.current = '';
+      return;
+    }
+    const marker = `${position.phase}:${position.phrase}:${position.bar}:${position.beat}`;
+    if (marker === lastHapticMarker.current) return;
+    const priorPhase = lastHapticMarker.current.split(':')[0];
+    const handoff = priorPhase && priorPhase !== position.phase;
+    navigator.vibrate(handoff ? [65, 35, 25] : position.beat === 1 ? 40 : 16);
+    lastHapticMarker.current = marker;
+  }, [settings.haptics, running, position.phase, position.phrase, position.bar, position.beat]);
 
   useEffect(() => { if (!focused) return; const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setFocused(false); }; window.addEventListener('keydown', exit); return () => window.removeEventListener('keydown', exit); }, [focused]);
 
@@ -145,7 +169,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     };
     midiClockTimer.current = window.setTimeout(schedule, 0);
   }, [stopMidiClock, t]);
-  const silence = useCallback(() => { if (typeof window !== 'undefined') window.speechSynthesis?.cancel(); spoken.current = ''; audio.current?.silence(); bass.current?.silence(); scheduled.current.clear(); }, []);
+  const silence = useCallback(() => { if (typeof window !== 'undefined') { window.speechSynthesis?.cancel(); if ('vibrate' in navigator) navigator.vibrate(0); } spoken.current = ''; audio.current?.silence(); bass.current?.silence(); scheduled.current.clear(); }, []);
   const closeAudio = useCallback(() => { stopMidiClock(); silence(); audio.current?.close(); audio.current = null; void bass.current?.close(); bass.current = null; }, [silence, stopMidiClock]);
   const cancelCalibration = useCallback((notice?: string) => {
     if (calibrationTimer.current) clearTimeout(calibrationTimer.current);
@@ -223,8 +247,8 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   };
   const persistTakes = (next: ImprovisationTake[]) => {
     setTakes(next);
-    try { localStorage.setItem(takesKey, JSON.stringify({ version: 1, takes: next })); }
-    catch { setMessage(t('This take could not be saved. Download a full backup after freeing space.')); }
+    try { localStorage.setItem(takesKey, JSON.stringify({ version: 1, takes: next })); return true; }
+    catch { setMessage(t('This take could not be saved. Download a full backup after freeing space.')); return false; }
   };
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -289,7 +313,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     let latency = 0, map = '', profile: ReturnType<typeof getTrainerDeviceProfile> | null = null;
     try {
       const saved = parseTrainerState(localStorage.getItem(trainerStorageKey(profileId)));
-      profile = getTrainerDeviceProfile(saved, source === 'midi' ? `midi:${deviceId}` : source); latency = profile.latencyMs; map = source === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations, profile.midiVelocityRanges]) : source === 'touch' && touchDynamicsEnabled ? JSON.stringify(touchPressureRange) : '';
+      profile = getTrainerDeviceProfile(saved, source === 'midi' ? `midi:${deviceId}` : source); latency = profile.latencyMs; map = source === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations, profile.midiVelocityRanges]) : source === 'touch' && touchDynamicsEnabled ? JSON.stringify(touchPressureRange) : source === 'microphone' ? acousticVoice : '';
     } catch { /* Unavailable storage uses an uncorrected timestamp. */ }
     if (source === 'midi') {
       const sharedMode = clock?.settings.mode === 'duet' || clock?.settings.mode === 'ensemble' || (!clock && (settings.mode === 'duet' || settings.mode === 'ensemble'));
@@ -357,7 +381,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     hits.current.push(recorded); setHitCount(hits.current.length); setLiveHits(previous => [...previous, recorded].slice(-384));
     if (remotePlayer !== null && player === remotePlayer) remoteDuet.current?.sendHit({ ...recorded, player: remotePlayer });
     audio.current?.hit(trainerVoiceToKitInstrument(improvisationSoundInstrument(recorded)), false, hitVelocity);
-  }, [input, selectedDevice, selectedDuetDevice, ensembleMidiDevices, profileId, silence, t, checking, settings, remotePlayer, touchDynamicsEnabled, touchPressureRange, completeCalibration, completeMidiDynamicsCalibration]);
+  }, [input, selectedDevice, selectedDuetDevice, ensembleMidiDevices, profileId, silence, t, checking, settings, remotePlayer, touchDynamicsEnabled, touchPressureRange, acousticVoice, completeCalibration, completeMidiDynamicsCalibration]);
   const handleTouchStrike = (instrument: Instrument, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -460,6 +484,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   const start = async (override?: ImprovisationSettings, localStartAtEpoch?: number) => {
     const wasRetake = pendingRetake.current !== null;
     const reject = (notice: string) => { if (wasRetake) pendingRetake.current = null; setMessage(notice); if (localStartAtEpoch !== undefined) remoteDuet.current?.sendControl('stop'); };
+    if (input === 'microphone' && !microphoneReady) { reject(t('Enable microphone scoring before starting.')); return; }
     if (touchPressureCalibration) { reject(t('Finish or cancel touch-pressure calibration before starting.')); return; }
     if (calibrationRun.current || calibration?.active) { reject(t('Finish or stop input calibration before starting.')); return; }
     const requested = normalizeImprovisationSettings(override ?? settings);
@@ -491,7 +516,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       const sessionDevices = input === 'midi' ? requestedMidiDevices : [''];
       for (const deviceId of sessionDevices) {
         const profile = getTrainerDeviceProfile(savedTrainer, input === 'midi' ? `midi:${deviceId}` : input);
-        inputContexts.current.add(contextFingerprint(input, input === 'midi' ? deviceId : '', profile.latencyMs, input === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations]) : ''));
+        inputContexts.current.add(contextFingerprint(input, input === 'midi' ? deviceId : '', profile.latencyMs, input === 'midi' ? JSON.stringify([profile.midiMap, profile.midiArticulations]) : input === 'microphone' ? acousticVoice : ''));
       }
     } catch { inputContexts.current.add(contextFingerprint(input, '', 0, '')); }
     try {
@@ -701,6 +726,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
   };
   const calibrateInput = async (deviceOverride?: string) => {
     if (input === 'unscored') return;
+    if (input === 'microphone' && !microphoneReady) { setMessage(t('Enable microphone scoring before calibrating.')); return; }
     const deviceId = input === 'midi' ? deviceOverride ?? selectedDevice : undefined;
     if (input === 'midi' && !devices.some(device => device.id === deviceId)) { setMessage(t('Connect and select a MIDI input before calibrating.')); return; }
     generation.current++; const token = generation.current; cancelCalibration(); setChecking(false); setCheckLoading(false); setCalibration({ active: true, count: 0 }); setMessage(t('Follow the eight clicks and strike once on each.'));
@@ -746,6 +772,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     <button className={`button-secondary ${styles.focusToggle}`} aria-pressed={focused} onClick={() => setFocused(!focused)}>{t(focused ? 'Exit performance view' : 'Performance view')}</button>
     {suggestion && <section className="card" aria-label={t('Suggested practice')}><h2>{t('Try this next')}</h2><p>{t(suggestion.reason)}</p><button className="button-secondary" disabled={active || checkLoading || checking} onClick={() => loadSetup(suggestion.settings)}>{t('Apply practice suggestion')}</button></section>}
     <ImprovisationReviewQueue profileId={profileId} history={history} disabled={active || checking || checkLoading || Boolean(calibration?.active)} onPractice={next => { setPathStep(null); void start(next); }} onLoadSetup={next => { setPathStep(null); loadSetup(next); }} />
+    <ImprovisationGoals profileId={profileId} history={history} disabled={active || checking || checkLoading} onPractice={next => { setPathStep(null); void start(next); }} />
 
     <ImprovisationLearning step={pathStep} completed={workspace.completedSteps} disabled={active} canAdvance={finishedStep !== null && finishedStep === pathStep} onSelect={selectStep} onDemo={demo} onNext={nextStep} />
     <ImprovisationVocabulary settings={settings} disabled={active || checkLoading || checking} onApply={loadSetup} />
@@ -794,6 +821,8 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
         <small>{t('After three or more phrases with timing evidence, adjust the next session by 3 BPM. This uses timing only; unscored sessions and creative choices do not change the tempo.')}</small>
         <label>{t('Required entry')}<select value={settings.entry} onChange={event => change({ entry: event.target.value as ImprovisationSettings['entry'] })}><option value="none">{t('No required entry')}</option>{pads.map(pad => <option value={pad.instrument} key={pad.instrument}>{t(pad.label)}</option>)}</select></label>
         <label className={styles.check}><input type="checkbox" checked={settings.audibleCues} onChange={event => change({ audibleCues: event.target.checked })} />{t('Spoken handoff cues')}</label>
+        <label className={styles.check}><input type="checkbox" checked={settings.haptics} onChange={event => change({ haptics: event.target.checked })} />{t('Haptic pulse and handoff cues')}</label>
+        <small>{t('Supported mobile devices vibrate on beats and use a distinct pattern at turn changes. Vibration stops when practice pauses or the page is hidden.')}</small>
         <label className={styles.check}><input type="checkbox" checked={settings.adaptiveDrummer} disabled={settings.mode !== 'trading' || settings.challenge !== 'none'} onChange={event => change({ adaptiveDrummer: event.target.checked })} />{t('Adaptive virtual drummer')}</label>
         <small>{t('After two scored player turns, the drummer adjusts one difficulty or density step for the next exchange. No evidence leaves it unchanged.')}</small></div></details>
         <details className={styles.advanced}><summary>{t('Groove and subdivision builder')}</summary><div className={styles.settings}>
@@ -826,12 +855,15 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
       <div className={styles.settings}>
         <label>{t('Input')}<select disabled={remoteInputLocked || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active) || Boolean(touchPressureCalibration) || (active && position.phase !== 'paused')} value={input} onChange={event => {
           const next = event.target.value as ImprovisationInput;
+          if (next === 'microphone' && !microphoneReady) { setMessage(t('Enable microphone scoring below before selecting it.')); return; }
           if (checking || checkLoading || calibration?.active || midiDynamicsCalibration?.active) { generation.current++; setChecking(false); setCheckLoading(false); cancelCalibration(); cancelMidiDynamicsCalibration(); closeAudio(); }
           setCheckHit(null);
+          if (next !== 'microphone' && microphoneReady) setMicrophoneReady(false);
           // Switching a paused session to acoustic practice discards captured evidence.
           if (next === 'unscored') { unscoredUsed.current = true; hits.current = []; setLiveHits([]); setHitCount(0); setMessage(t('This session will be saved as unscored practice.')); }
           setInput(next);
-        }}><option value="keyboard">{t('Keyboard')}</option><option value="touch">{t('Touch pads')}</option><option value="midi">{t('MIDI kit')}</option><option value="unscored">{t('Acoustic / unscored')}</option></select></label>
+        }}><option value="keyboard">{t('Keyboard')}</option><option value="touch">{t('Touch pads')}</option><option value="midi">{t('MIDI kit')}</option><option value="microphone" disabled={!microphoneReady}>{t('Acoustic microphone scoring')}</option><option value="unscored">{t('Acoustic / unscored')}</option></select></label>
+        <ImprovisationAcousticInput active={input === 'microphone'} disabled={active && position.phase !== 'paused'} voice={acousticVoice} onVoiceChange={setAcousticVoice} onActiveChange={setMicrophoneActive} onHit={(instrument, timestamp, velocity) => receiveHit(instrument, 'microphone', undefined, velocity, timestamp)} />
         {input === 'touch' && <fieldset className={styles.settings}><legend>{t('Touch-pad dynamics')}</legend>
           <label className={styles.check}><input type="checkbox" checked={touchDynamicsEnabled} disabled={!touchDynamicsLoaded || active || Boolean(touchPressureCalibration)} onChange={event => persistTouchDynamics(event.target.checked)} />{t('Use touch pressure for note accents')}</label>
           <p>{t('When the screen reports pressure, softer and firmer taps produce different velocities. Devices without pressure data keep the standard touch-pad velocity.')}</p>
@@ -855,7 +887,7 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
         <small>{t('Clock sends MIDI Start or Continue, 24 pulses per quarter note, and Stop. It follows planned phrase tempo changes; connect your external gear before starting.')}</small>
       </fieldset>
       <p className={styles.note}>{t('{meter} · one-bar count-in. Choose your entry and develop your own musical idea. Shuffle, blues, and jazz use triplet timing targets.', { meter: settings.meter })}</p>
-      {input === 'unscored' ? <p>{t('Play your acoustic kit along with the session. No microphone is used and no automated feedback is saved.')}</p> : <p>{t('Saved Trainer note maps and input timing corrections apply.')} <Link href="/trainer?setup=1">{t('Calibrate input in Trainer')}</Link></p>}
+      {input === 'unscored' ? <p>{t('Play your acoustic kit along with the session. No microphone is used and no automated feedback is saved.')}</p> : input === 'microphone' ? <p>{t('Microphone onsets are analyzed locally and scored as {voice}. No audio is recorded or saved.', { voice: t(acousticVoice) })}</p> : <p>{t('Saved Trainer note maps and input timing corrections apply.')} <Link href="/trainer?setup=1">{t('Calibrate input in Trainer')}</Link></p>}
       {(settings.mode === 'duet' || settings.mode === 'ensemble') && <ImprovisationRemoteDuet ref={remoteDuet} settings={settings} disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onRoleChange={player => { setRemotePlayer(player); if (player === null) { const wasPrepared = remotePrepared.current; remotePrepared.current = false; if (wasPrepared) closeAudio(); } }} onPrepare={prepareRemoteAudio} onStart={(next, at) => void start(next, at)} onPeerHit={receivePeerHit} onControl={(control, at) => { if (control === 'pause') pause(false); else if (control === 'stop') stop(false); else resume(at, false); }} />}
       <ImprovisationBackingTrack phase={position.phase} elapsedMs={position.elapsedMs} sessionBpm={improvisationPhraseSettings(settings, position.phrase).bpm} sessionMeter={improvisationPhraseSettings(settings, position.phrase).meter} profileId={profileId} disabled={active || checkLoading || checking} />
       <details className={styles.preflight}><summary>{t('Pre-session sound and input check')}</summary>
@@ -905,6 +937,12 @@ function ImprovisationSession({ profileId }: { profileId: string }) {
     }} />}
     {reviewTake && !reviewTake.demo && <ImprovisationPhraseShape key={reviewTake.id} take={reviewTake} phrase={Math.min(position.phrase, reviewTake.phrases - 1)} />}
     <ImprovisationTakeCompare takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} />
+    <ImprovisationLiveLooper takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} disabled={active || checking || checkLoading} onPreparePass={loadSetup} />
+    <ImprovisationTakeComp takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} disabled={active || checking || checkLoading} onSave={take => {
+      if (take.hits.length > 10000) { setMessage(t('This comp exceeds the per-take event limit. Choose source phrases with fewer hits.')); return; }
+      if (takes.length >= 12 || takes.reduce((total, saved) => total + saved.hits.length, 0) + take.hits.length > 50000) { setMessage(t('Delete a saved take before saving more drum events.')); return; }
+      if (persistTakes([...takes, take])) { setReviewTake(take); setMessage(t('Comp saved as a new take. Its source takes remain unchanged.')); }
+    }} />
     <ImprovisationOverdub profileId={profileId} takes={[...takes, ...(reviewTake && !reviewTake.demo && reviewTake.hits.length && !takes.some(take => take.id === reviewTake.id) ? [reviewTake] : [])]} onPreparePass={loadSetup} />
     <ImprovisationAssignments workspace={workspace} settings={settings} history={history} disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} activeAssignment={assignment} onSave={persistWorkspace} onLoad={(next, selected) => { loadSetup(next); setAssignment(selected); setMessage(t('Playlist step loaded. Start when ready; changing its setup removes completion credit.')); }} />
     <ImprovisationCloudAssignments workspace={workspace} history={history} disabled={active || checkLoading || checking || Boolean(calibration?.active) || Boolean(midiDynamicsCalibration?.active)} onSave={persistWorkspace} onFeedbackLoaded={setTeacherFeedback} />

@@ -1,48 +1,47 @@
 import type { PracticePattern } from "./types";
+import { roundDurationMs, trainerMeasuresForPattern, trainerStepStartMs } from "./trainer";
 
 export type TrainerBackingStyle = "rock" | "funk" | "shuffle";
 export type TrainerBackingNote = { step: number; kind: "bass" | "chord" | "shaker"; frequency: number; duration: number; level: number };
 
 export function trainerBackingNotes(pattern: PracticePattern, style: TrainerBackingStyle): TrainerBackingNote[] {
-  const stepsPerBeat = pattern.subdivision / 4;
-  const meter = "meter" in pattern && typeof pattern.meter === "string" ? pattern.meter : "";
-  const bars = Math.max(1, Number(meter.match(/^(\d+)\s+bars?\b/i)?.[1] ?? 1));
-  const beatsPerBar = pattern.beats / bars;
-  const barSteps = Math.max(1, Math.round(beatsPerBar * stepsPerBeat));
-  const totalSteps = Math.max(1, Math.round(pattern.beats * stepsPerBeat));
+  const measures = trainerMeasuresForPattern(pattern, pattern.defaultBpm);
   const roots = [55, 65.4, 73.4, 49];
   const notes: TrainerBackingNote[] = [];
-  for (let step = 0; step < totalSteps; step += 1) {
-    const bar = Math.floor(step / barSteps);
-    const localStep = step % barSteps;
-    const beat = Math.floor(localStep / stepsPerBeat);
-    const withinBeat = localStep % stepsPerBeat;
+  measures.forEach((measure, bar) => {
+    const denominator = Number(measure.meter.match(/\d+\s*\/\s*(\d+)/)?.[1] ?? 4);
+    const numerator = Number(measure.meter.match(/(\d+)\s*\//)?.[1] ?? 4);
+    const pulseSteps = denominator === 8 && numerator % 3 === 0 ? pattern.subdivision * 3 / 8 : pattern.subdivision / denominator;
+    const pulseCount = Math.max(1, Math.round(measure.stepCount / pulseSteps));
     const root = roots[bar % roots.length];
-    const bassHit = beat === 0 || beat === 2 || (style === "funk" && beat === 1 && withinBeat === stepsPerBeat - 1);
-    const chordHit = style === "shuffle" ? (withinBeat === 0 && (beat === 1 || beat === 3)) : (withinBeat === 0 && (beat === 1 || beat === 3));
-    if (bassHit) notes.push({ step, kind: "bass", frequency: beat === 2 ? root * 1.5 : root, duration: 0.22, level: 0.095 });
-    if (chordHit) notes.push({ step, kind: "chord", frequency: root * 2, duration: 0.14, level: 0.035 });
-    const swungOffbeat = style === "shuffle" && (stepsPerBeat === 3 ? withinBeat === 2 : withinBeat === stepsPerBeat - 1);
-    const straightOffbeat = style !== "shuffle" && stepsPerBeat >= 2 && withinBeat === Math.floor(stepsPerBeat / 2);
-    if (swungOffbeat || straightOffbeat) notes.push({ step, kind: "shaker", frequency: 3600, duration: 0.045, level: 0.012 });
-  }
+    for (let localStep = 0; localStep < measure.stepCount; localStep += 1) {
+      const step = measure.startStep + localStep;
+      const beat = Math.floor(localStep / pulseSteps);
+      const withinBeat = Math.round(localStep - beat * pulseSteps);
+      const downbeatBass = (beat === 0 || (pulseCount >= 4 && beat === 2)) && withinBeat === 0;
+      const funkPickup = style === "funk" && pulseCount >= 3 && beat === 1 && withinBeat === pulseSteps - 1;
+      const chordBeat = pulseCount >= 4 ? beat === 1 || beat === 3 : pulseCount >= 3 ? beat === 1 : beat > 0 && beat % 2 === 1;
+      const chordHit = withinBeat === 0 && chordBeat;
+      const swungOffbeat = style === "shuffle" && pulseSteps >= 2 && withinBeat === pulseSteps - 1;
+      const straightOffbeat = style !== "shuffle" && pulseSteps >= 2 && withinBeat === Math.floor(pulseSteps / 2);
+      if (downbeatBass || funkPickup) notes.push({ step, kind: "bass", frequency: beat === 2 ? root * 1.5 : root, duration: 0.22, level: 0.095 });
+      if (chordHit) notes.push({ step, kind: "chord", frequency: root * 2, duration: 0.14, level: 0.035 });
+      if (swungOffbeat || straightOffbeat) notes.push({ step, kind: "shaker", frequency: 3600, duration: 0.045, level: 0.012 });
+    }
+  });
   return notes;
 }
 
 export function scheduleTrainerBackingWindow(context: AudioContext, pattern: PracticePattern, style: TrainerBackingStyle, bpm: number, startAtMs: number, nowMs: number, windowMs: number, scheduled: Set<number>, activeNodes?: Set<AudioScheduledSourceNode>) {
   const events = trainerBackingNotes(pattern, style);
-  const stepsPerBeat = pattern.subdivision / 4;
-  const totalSteps = Math.max(1, Math.round(pattern.beats * stepsPerBeat));
-  const stepMs = 60_000 / bpm / stepsPerBeat;
-  const first = Math.max(0, Math.floor((nowMs - startAtMs) / stepMs));
-  const last = Math.floor((nowMs + windowMs - startAtMs) / stepMs);
-  for (let absoluteStep = first; absoluteStep <= last; absoluteStep += 1) {
-    const atMs = startAtMs + absoluteStep * stepMs;
-    if (atMs < nowMs - 80 || atMs > nowMs + windowMs) continue;
-    const step = absoluteStep % totalSteps;
+  const duration = roundDurationMs(pattern, bpm);
+  const firstRepetition = Math.max(0, Math.floor((nowMs - startAtMs) / duration));
+  const lastRepetition = Math.max(firstRepetition, Math.floor((nowMs + windowMs - startAtMs) / duration));
+  for (let repetition = firstRepetition; repetition <= lastRepetition; repetition += 1) {
     events.forEach((event, index) => {
-      if (event.step !== step) return;
-      const key = absoluteStep * 32 + index;
+      const atMs = startAtMs + repetition * duration + trainerStepStartMs(pattern, bpm, event.step);
+      if (atMs < nowMs - 80 || atMs > nowMs + windowMs) return;
+      const key = repetition * Math.max(1, events.length) + index;
       if (scheduled.has(key)) return;
       scheduled.add(key);
       const eventAt = context.currentTime + Math.max(0, (atMs - performance.now()) / 1000);

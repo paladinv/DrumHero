@@ -6,18 +6,19 @@ test.describe("rhythm ear training", () => {
     await page.goto("/ear-training");
     await page.getByRole("combobox", { name: "Exercise", exact: true }).selectOption("identify");
     await page.getByRole("slider", { name: "Tempo", exact: true }).fill("140");
-    await expect(page.getByRole("table")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Choose [A-D]$/ })).toHaveCount(0);
     await page.getByRole("button", { name: "Listen to rhythm", exact: true }).click();
     await expect(page.getByRole("button", { name: "Choose A", exact: true })).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole("table")).toHaveCount(4);
+    await expect(page.getByRole("button", { name: /^Choose [A-D]$/ })).toHaveCount(4);
     await page.getByRole("button", { name: "Choose A", exact: true }).click();
+    await page.getByText("Show rhythm grid feedback", { exact: true }).click();
     await expect(page.getByRole("group", { name: "Target rhythm", exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { level: 3 }).first()).toBeFocused();
+    await expect(page.getByRole("heading", { name: /Correct rhythm!|Listen for the difference/ })).toBeVisible();
     const results = await page.evaluate(() => JSON.parse(localStorage.getItem("drum-hero:ear-training:v1")!).results);
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ mode: "identify", assisted: false });
     await page.getByRole("button", { name: "Retry this rhythm", exact: true }).click();
-    await expect(page.getByRole("table")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Choose [A-D]$/ })).toHaveCount(0);
     await page.getByRole("button", { name: "Listen to rhythm", exact: true }).click();
     await expect(page.getByRole("button", { name: "Choose A", exact: true })).toBeVisible({ timeout: 15000 });
     await page.getByRole("button", { name: "Choose A", exact: true }).click();
@@ -35,6 +36,7 @@ test.describe("rhythm ear training", () => {
     await page.getByRole("button", { name: "Play my answer", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Your rhythm recap", exact: true })).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(/Great: 0 · Good: 0 · Missed: \d+ · Extra: 0/)).toBeVisible();
+    await page.getByText("Show rhythm grid feedback", { exact: true }).click();
     await expect(page.getByRole("group", { name: "Target rhythm", exact: true })).toBeVisible();
   });
 
@@ -64,7 +66,7 @@ test.describe("rhythm ear training", () => {
     await page.getByRole("button", { name: "Listen to rhythm", exact: true }).click();
     await expect(page.getByRole("button", { name: "Play my answer", exact: true })).toBeVisible({ timeout: 15000 });
     await page.getByRole("button", { name: "Play my answer", exact: true }).click();
-    await expect(page.getByText("Your turn — play one bar from memory.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Your turn — play the 1-bar phrase from memory\./)).toBeVisible();
     await page.keyboard.press("f");
     await page.getByRole("button", { name: "Snare F", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Your rhythm recap", exact: true })).toBeVisible({ timeout: 15000 });
@@ -77,7 +79,31 @@ test.describe("rhythm ear training", () => {
     expect(stored.learner).toHaveLength(1);
     const violations = (await new AxeBuilder({ page }).analyze()).violations;
     expect(violations.filter(item => ["serious", "critical"].includes(item.impact ?? ""))).toEqual([]);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const viewport = await page.evaluate(() => {
+      const overflowing = [...document.querySelectorAll<HTMLElement>("body *")]
+        .filter(element => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && (rect.right > window.innerWidth + 1 || rect.left < -1);
+        });
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        layout: [...document.querySelectorAll<HTMLElement>("[class*=layout]")].map(element => {
+          const rect = element.getBoundingClientRect();
+          return { className: element.className, left: Math.round(rect.left), width: Math.round(rect.width), scrollWidth: element.scrollWidth, grid: getComputedStyle(element).gridTemplateColumns };
+        }),
+        overflow: overflowing.slice(-12).map(element => {
+          const rect = element.getBoundingClientRect();
+          const ancestors = [];
+          for (let parent = element.parentElement; parent && ancestors.length < 5; parent = parent.parentElement) {
+            const box = parent.getBoundingClientRect();
+            ancestors.push({ tag: parent.tagName.toLowerCase(), className: typeof parent.className === "string" ? parent.className : "", left: Math.round(box.left), width: Math.round(box.width), scrollWidth: parent.scrollWidth, display: getComputedStyle(parent).display, grid: getComputedStyle(parent).gridTemplateColumns });
+          }
+          return { tag: element.tagName.toLowerCase(), className: typeof element.className === "string" ? element.className : "", left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width), ancestors };
+        }),
+      };
+    });
+    expect(viewport.scrollWidth,JSON.stringify(viewport)).toBeLessThanOrEqual(viewport.innerWidth);
     await page.screenshot({ path: testInfo.outputPath("ear-training-results.png"), fullPage: true });
   });
 
@@ -102,17 +128,17 @@ test.describe("rhythm ear training", () => {
     await expect(page.getByRole("heading", { name: /Correct rhythm!|Listen for the difference/ })).toBeVisible();
     let stored = await page.evaluate(() => JSON.parse(localStorage.getItem("drum-hero:ear-training:v1")!).results);
     expect(stored.at(-1)).toMatchObject({ mode: "meter" });
-    expect(["4/4", "3/4", "6/8"]).toContain(stored.at(-1).meter);
+    expect(["2/4", "4/4", "3/4", "6/8", "5/4", "5/8", "7/8", "9/8", "11/8", "12/8", "13/8"]).toContain(stored.at(-1).meter);
     expect(stored.at(-1).score).toBe(stored.at(-1).meter === "6/8" ? 100 : 0);
 
     await page.getByRole("combobox", { name: "Exercise", exact: true }).selectOption("feel");
     await page.getByRole("button", { name: "Listen to rhythm", exact: true }).click();
     await expect(page.getByRole("button", { name: "shuffle", exact: true })).toBeVisible({ timeout: 15000 });
     await page.getByRole("button", { name: "shuffle", exact: true }).click();
-    await expect(page.getByText(/The groove is (straight|swing|shuffle)\./)).toBeVisible();
+    await expect(page.getByText(/The groove is (straight|swing|shuffle|pushed|laid-back)\./)).toBeVisible();
     stored = await page.evaluate(() => JSON.parse(localStorage.getItem("drum-hero:ear-training:v1")!).results);
     expect(stored.at(-1)).toMatchObject({ mode: "feel" });
-    expect(["straight", "swing", "shuffle"]).toContain(stored.at(-1).feel);
+    expect(["straight", "swing", "shuffle", "pushed", "laid-back"]).toContain(stored.at(-1).feel);
     expect(stored.at(-1).score).toBe(stored.at(-1).feel === "shuffle" ? 100 : 0);
   });
 
@@ -120,13 +146,13 @@ test.describe("rhythm ear training", () => {
     await page.goto("/ear-training");
     const trainer = page.getByRole("region", { name: "Rhythm ear training", exact: true });
     await trainer.getByRole("combobox", { name: "Meter", exact: true }).selectOption("3/4");
-    await page.getByRole("combobox", { name: "Phrase length", exact: true }).selectOption("2");
+    await page.getByRole("combobox", { name: "Phrase length", exact: true }).first().selectOption("2");
     await page.getByRole("combobox", { name: "Count-in", exact: true }).selectOption("0");
     await page.getByRole("slider", { name: "Tempo", exact: true }).fill("140");
     await page.getByRole("button", { name: "Listen to rhythm", exact: true }).click();
     await expect(page.getByRole("button", { name: "Play my answer", exact: true })).toBeVisible({ timeout: 15000 });
     await page.getByRole("button", { name: "Play my answer", exact: true }).click();
-    await expect(page.getByText("Your turn — play two bars from memory.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Your turn — play the 2-bar phrase from memory\./)).toBeVisible();
     await expect(page.getByRole("heading", { name: "Your rhythm recap", exact: true })).toBeVisible({ timeout: 15000 });
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("drum-hero:ear-training:v1")!).results.at(-1));
     expect(saved).toMatchObject({ bars: 2, meter: "3/4", mode: "play", score: 0 });
@@ -169,6 +195,7 @@ test.describe("rhythm ear training", () => {
     await builder.getByRole("button", { name: /Kick · Step 1/ }).click();
     await builder.getByRole("button", { name: "Compare rhythms", exact: true }).click();
     await expect(builder.getByText(/Rhythm match: \d+%/)).toBeVisible();
+    await builder.getByText("Compare rhythm grids", { exact: true }).click();
     await expect(builder.getByRole("group", { name: "Target example", exact: true })).toBeVisible();
     await expect(builder.getByRole("group", { name: "Your built rhythm", exact: true })).toBeVisible();
   });
@@ -210,6 +237,7 @@ test.describe("rhythm ear training", () => {
     await expect(page.getByRole("heading", { name: "Write what you heard", exact: true })).toBeVisible({ timeout: 15000 });
     await expect(page.getByRole("group", { name: "Target rhythm", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Check transcription", exact: true }).click();
+    await page.getByText("Show rhythm grid feedback", { exact: true }).click();
     await expect(page.getByRole("group", { name: "Target rhythm", exact: true })).toBeVisible();
     const saved = await page.evaluate(() => ({ history: JSON.parse(localStorage.getItem("drum-hero:ear-training:v1")!).results.at(-1), reviews: JSON.parse(localStorage.getItem("drum-hero:ear-training-review:v1")!) }));
     expect(saved.history).toMatchObject({ mode: "dictation", score: 0, assisted: false });
@@ -226,8 +254,9 @@ test.describe("rhythm ear training", () => {
     await expect(page.getByRole("button", { name: "Same rhythm", exact: true })).toBeVisible({ timeout: 15000 });
     await expect(page.getByRole("button", { name: "A hit moved", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "A hit moved", exact: true }).click();
-    await expect(page.getByRole("group", { name: "Which step did the moved hit land on?", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Step 1", exact: true }).click();
+    const score = page.getByRole("region", { name: "Ear training rhythm drum notation", exact: true });
+    await expect(score.getByRole("button", { name: "Select count 1", exact: true })).toBeVisible();
+    await score.getByRole("button", { name: "Select count 1", exact: true }).click();
     await expect(page.getByText(/Your choice: Different · Answer: Different/)).toBeVisible();
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("drum-hero:ear-training:v1")!).results.at(-1));
     expect(saved).toMatchObject({ mode: "error", skills: ["error-detection"] });

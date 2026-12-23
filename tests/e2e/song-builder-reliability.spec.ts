@@ -6,6 +6,19 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(value => { localStorage.setItem('drum-hero:song-library:v1',JSON.stringify(value)); }, fixture);
 });
 
+async function reviewExportRights(page: import('@playwright/test').Page) {
+  await page.getByLabel('Source title or rights holder').fill('Original test material');
+  await page.getByRole('textbox', { name: 'Attribution', exact: true }).fill('Playwright fixture');
+  await page.getByRole('textbox', { name: 'Authorization or license', exact: true }).fill('Created for automated testing.');
+  for (const name of [
+    'The source or rights holder is identified.',
+    'The attribution is complete and accurate.',
+    'I have a documented basis to use this material.',
+    'That permission allows the sharing or export I plan to make.'
+  ]) await page.getByRole('checkbox', { name, exact: true }).check();
+  await expect(page.getByRole('status').filter({ hasText: 'Sharing and score export are enabled' })).toBeVisible();
+}
+
 test('a velocity brush drag is one undoable edit', async ({ page }) => {
   await page.goto('/song-builder?song=builder-check');
   await page.locator('.song-builder-velocity-editor').getByLabel('Voice').selectOption('kick');
@@ -38,10 +51,19 @@ test('MIDI transport follows start, stop, continue, and reports clock loss', asy
     Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>({inputs:new Map([[input.id,input]]),outputs:new Map(),onstatechange:null})});
   });
   await page.goto('/song-builder?song=builder-check');
-  await page.getByRole('checkbox',{name:'Play drums'}).uncheck();
-  await page.getByRole('checkbox',{name:'Metronome'}).uncheck();
-  await page.getByRole('checkbox',{name:'Loop range'}).check();
   await page.getByRole('button',{name:'Rehearse',exact:true}).click();
+  const desktopDrums = page.getByRole('checkbox',{name:'Play drums',exact:true});
+  if (await desktopDrums.isVisible()) {
+    await desktopDrums.uncheck();
+    await page.getByRole('checkbox',{name:'Metronome',exact:true}).uncheck();
+    await page.getByRole('checkbox',{name:'Loop range',exact:true}).check();
+  } else {
+    const tools = page.locator('.song-builder-view-tools');
+    if (!(await tools.evaluate(element => (element as HTMLDetailsElement).open))) await tools.locator('summary').click();
+    await page.getByRole('checkbox',{name:'Play drum audio',exact:true}).uncheck();
+    await page.getByRole('checkbox',{name:'Click track',exact:true}).uncheck();
+    await page.getByRole('checkbox',{name:'Repeat playback range',exact:true}).check();
+  }
   await page.getByRole('button',{name:'Connect MIDI kit / clock'}).click();
   await expect(page.getByLabel('MIDI input')).toHaveValue('test-midi');
   await page.getByRole('checkbox',{name:'Follow external transport and tempo'}).check();
@@ -63,13 +85,14 @@ test('MusicXML review identifies merged notes before importing', async ({ page }
   await page.getByLabel('Choose a MusicXML score').setInputFiles({name:'score.musicxml',mimeType:'application/xml',buffer:Buffer.from(xml)});
   await expect(page.getByText('Review rounded and merged notes · 2 affected')).toBeVisible();
   await expect(page.getByRole('cell',{name:'Merged'})).toHaveCount(2);
-  await page.getByRole('button',{name:'Import as a personal song'}).click();
+  await page.getByRole('button',{name:'Import as a new personal song'}).click();
   await expect(page.getByRole('status').filter({hasText:'Imported 2 percussion notes'}).first()).toBeVisible();
 });
 
 test('downloads the notation as PNG and PDF', async ({ page }) => {
   await page.goto('/song-builder?song=builder-check');
   await page.getByRole('button',{name:'Export',exact:true}).click();
+  await reviewExportRights(page);
   for (const [label, extension] of [['PNG','.png'],['PDF','.pdf']] as const) {
     const pending=page.waitForEvent('download'); await page.getByRole('button',{name:label,exact:true}).click(); const download=await pending;
     expect(download.suggestedFilename()).toMatch(new RegExp(`${extension.replace('.', '\\.')}$`));

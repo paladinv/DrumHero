@@ -276,6 +276,7 @@ export function createTrainerCuePattern(
 }
 
 function getPatternBarCount(pattern: PracticePattern) {
+  if (pattern.trainerMeasures?.length) return pattern.trainerMeasures.length;
   const meter = "meter" in pattern && typeof pattern.meter === "string" ? pattern.meter : "";
   const parsed = Number(meter.match(/^(\d+)\s+bars?\b/i)?.[1] ?? 1);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;

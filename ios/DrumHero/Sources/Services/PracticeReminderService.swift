@@ -4,11 +4,13 @@ import UserNotifications
 @MainActor
 final class PracticeReminderSettings: ObservableObject {
     @Published var enabled = false
+    @Published var focus = "all"
     @Published var weekdays: Set<Int> = [2, 4, 6]
     @Published var reminderTime: Date = Calendar.current.date(from: DateComponents(hour: 18, minute: 0)) ?? .now
     @Published var message = ""
 
     private let enabledKey = "drumHero.practiceReminder.enabled"
+    private let focusKey = "drumHero.practiceReminder.focus"
     private let weekdaysKey = "drumHero.practiceReminder.weekdays"
     private let timeKey = "drumHero.practiceReminder.time"
     private let identifiers = Set(1...7).map { "drumHero.practiceReminder.\($0)" }
@@ -16,6 +18,7 @@ final class PracticeReminderSettings: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         enabled = defaults.bool(forKey: enabledKey)
+        focus = defaults.string(forKey: focusKey) == "sight-reading" ? "sight-reading" : "all"
         let savedDays = defaults.array(forKey: weekdaysKey) as? [Int] ?? [2, 4, 6]
         weekdays = Set(savedDays.filter { (1...7).contains($0) })
         if let savedTime = defaults.object(forKey: timeKey) as? Date { reminderTime = savedTime }
@@ -54,7 +57,9 @@ final class PracticeReminderSettings: ObservableObject {
             components.minute = time.minute
             let content = UNMutableNotificationContent()
             content.title = "A little practice goes a long way"
-            content.body = "Your Drum Hero practice reminder is ready. Pick up with a short focused session."
+            content.body = focus == "sight-reading"
+                ? "A sight-reading review may be due. Open Drum Hero to check the review queue and practise a skill."
+                : "Your Drum Hero practice reminder is ready. Pick up with a short focused session."
             content.sound = .default
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
             let request = UNNotificationRequest(identifier: "drumHero.practiceReminder.\(weekday)", content: content, trigger: trigger)
@@ -69,7 +74,8 @@ final class PracticeReminderSettings: ObservableObject {
         }
         enabled = true
         persist()
-        message = "Practice reminders set for \(weekdays.sorted().map(Self.weekdayName).joined(separator: ", ")). They stay on this device."
+        let reminderName = focus == "sight-reading" ? "Sight-reading review" : "Practice"
+        message = "\(reminderName) reminders set for \(weekdays.sorted().map(Self.weekdayName).joined(separator: ", ")). They stay on this device."
     }
 
     func disable() {
@@ -84,9 +90,12 @@ final class PracticeReminderSettings: ObservableObject {
         persist()
     }
 
+    func saveFocus() { persist() }
+
     private func persist() {
         let defaults = UserDefaults.standard
         defaults.set(enabled, forKey: enabledKey)
+        defaults.set(focus, forKey: focusKey)
         defaults.set(weekdays.sorted(), forKey: weekdaysKey)
         defaults.set(reminderTime, forKey: timeKey)
     }
@@ -103,6 +112,11 @@ struct NativePracticeReminderView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Set optional weekly reminders on this device. No account or practice data is sent with a notification.")
                 .font(.footnote).foregroundStyle(.secondary)
+            Picker("Reminder focus", selection: $settings.focus) {
+                Text("All practice").tag("all")
+                Text("Sight reading").tag("sight-reading")
+            }
+            .pickerStyle(.segmented)
             DatePicker("Reminder time", selection: $settings.reminderTime, displayedComponents: .hourAndMinute)
             HStack(spacing: 7) {
                 ForEach(Array(Calendar.current.weekdaySymbols.enumerated()), id: \.offset) { index, day in
@@ -128,5 +142,9 @@ struct NativePracticeReminderView: View {
             }
         }
         .onChange(of: settings.reminderTime) { _, _ in if settings.enabled { Task { await settings.updateSchedule() } } }
+        .onChange(of: settings.focus) { _, _ in
+            settings.saveFocus()
+            if settings.enabled { Task { await settings.updateSchedule() } }
+        }
     }
 }

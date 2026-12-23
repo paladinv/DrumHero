@@ -5,6 +5,9 @@ import { meterBeats, partStepCount, sectionClips } from './song-builder';
 
 export function previewGridChange(part: DrumPart, subdivision: DrumPart['subdivision']) {
   const steps = part.beats * subdivision / 4;
+  if (!Number.isInteger(steps)) {
+    return { part, moved: 0, collisions: 0, error: 'This grid cannot represent the pattern duration exactly.' };
+  }
   let moved = 0, collisions = 0;
   const hits = new Map<string, SongPartHit>();
   for (const hit of part.hits) {

@@ -270,7 +270,7 @@ const wavSamplePaths = {
 } as Record<SongInstrument, string[]>;
 
 export type AudioRenderOptions = { sampleRate: 44100 | 48000; bitDepth: 16 | 24; normalizeToDbfs?: number; normalizeToLufs?: number };
-export type BackingAudioInput = { id?: string; name?: string; blob: Blob; downbeat: number; volume: number; muted?: boolean; solo?: boolean };
+export type BackingAudioInput = { id?: string; name?: string; blob: Blob; downbeat: number; volume: number; muted?: boolean; solo?: boolean; trimStart?: number; trimEnd?: number; fadeInSeconds?: number; fadeOutSeconds?: number; loopTrimmedRegion?: boolean; sectionVolume?: Record<string, { from: number; to: number }> };
 
 type BiquadCoefficients = { b0:number;b1:number;b2:number;a1:number;a2:number };
 function loudnessFilterCoefficients(sampleRate:number):[BiquadCoefficients,BiquadCoefficients]{
@@ -313,7 +313,8 @@ export async function arrangementWav(bars: ArrangementBar[], swing = 50, mix: Dr
   options.onProgress?.({ completed: 0, total: 1, label: "Preparing WAV audio" });
   const sampleRate = options.render?.sampleRate ?? 44_100;
   const bitDepth = options.render?.bitDepth ?? 16;
-  const totalSeconds = bars.reduce((sum, bar) => sum + bar.beats * 60 / bar.bpm, 0) + 1;
+  const arrangementSeconds = bars.reduce((sum, bar) => sum + bar.beats * 60 / bar.bpm, 0);
+  const totalSeconds = arrangementSeconds + 1;
   if (totalSeconds > 8 * 60) throw new Error("This song is longer than the eight-minute WAV export limit. Export it in sections.");
   const Offline = window.OfflineAudioContext;
   if (!Offline) throw new Error("Offline audio export is unavailable in this browser.");
@@ -424,9 +425,52 @@ export async function arrangementWav(bars: ArrangementBar[], swing = 50, mix: Dr
       if (backing.muted || (hasSolo && !backing.solo)) continue;
       const buffer = await context.decodeAudioData(await backing.blob.arrayBuffer());
       const source = context.createBufferSource(), gain = context.createGain(); source.buffer = buffer;
-      gain.gain.value = Math.max(0, Math.min(1, backing.volume)); source.connect(gain).connect(context.destination);
-      const offset = backing.downbeat + (options.backingOffsetSeconds ?? 0), start = Math.max(0,-offset);
-      if (Math.max(0,offset) < buffer.duration && start < totalSeconds) source.start(start,Math.max(0,offset),Math.min(buffer.duration-Math.max(0,offset),totalSeconds-start));
+      const trimStart=Math.max(0,Math.min(buffer.duration-0.05,backing.trimStart??0));
+      const trimEnd=Math.max(trimStart+0.05,Math.min(buffer.duration,backing.trimEnd??buffer.duration));
+      const regionLength=trimEnd-trimStart;
+      const offset=backing.downbeat+(options.backingOffsetSeconds??0),start=Math.max(0,trimStart-offset);
+      let mediaOffset=Math.max(trimStart,offset);
+      if(backing.loopTrimmedRegion){
+        mediaOffset=trimStart+((mediaOffset-trimStart)%regionLength);
+        source.loop=true;source.loopStart=trimStart;source.loopEnd=trimEnd;
+      }
+      if(start>=totalSeconds||(!backing.loopTrimmedRegion&&mediaOffset>=trimEnd))continue;
+      source.connect(gain).connect(context.destination);
+      const runs:Array<{id:string;start:number;end:number}> = [];
+      let runStart=0;
+      for(let index=0;index<bars.length;){
+        const sectionId=bars[index]!.sectionId;let next=index+1;
+        while(next<bars.length&&bars[next]?.sectionId===sectionId)next+=1;
+        const duration=bars.slice(index,next).reduce((sum,bar)=>sum+bar.beats*60/bar.bpm,0);
+        runs.push({id:sectionId,start:runStart,end:runStart+duration});runStart+=duration;index=next;
+      }
+      const gainAt=(time:number)=>{
+        const raw=time+offset;
+        if(time<start||(!backing.loopTrimmedRegion&&(raw<trimStart||raw>=trimEnd)))return 0;
+        const media=backing.loopTrimmedRegion?trimStart+(((raw-trimStart)%regionLength)+regionLength)%regionLength:raw;
+        const fadeIn=Math.max(0,backing.fadeInSeconds??0),fadeOut=Math.max(0,backing.fadeOutSeconds??0);
+        const fadeInGain=fadeIn?Math.max(0,Math.min(1,(media-trimStart)/fadeIn)):1;
+        const fadeOutGain=fadeOut?Math.max(0,Math.min(1,(trimEnd-media)/fadeOut)):1;
+        const run=runs.find(item=>time>=item.start&&time<item.end)??(time>=arrangementSeconds?runs.at(-1):undefined),curve=run?backing.sectionVolume?.[run.id]:undefined;
+        const progress=run?Math.max(0,Math.min(1,(time-run.start)/Math.max(0.001,run.end-run.start))):0;
+        const sectionGain=curve?curve.from+(curve.to-curve.from)*progress:1;
+        return Math.max(0,Math.min(1,backing.volume*sectionGain*fadeInGain*fadeOutGain));
+      };
+      const points=new Set<number>([start,arrangementSeconds]);
+      runs.forEach(run=>{points.add(run.start);points.add(run.end);});
+      if(backing.loopTrimmedRegion){
+        const firstCycle=Math.floor((start+offset-trimStart)/regionLength)-1,lastCycle=Math.ceil((totalSeconds+offset-trimStart)/regionLength)+1;
+        for(let cycle=firstCycle;cycle<=lastCycle;cycle+=1){const cycleStart=trimStart+cycle*regionLength-offset;points.add(cycleStart);points.add(cycleStart+Math.max(0,backing.fadeInSeconds??0));points.add(cycleStart+regionLength-Math.max(0,backing.fadeOutSeconds??0));points.add(cycleStart+regionLength);}
+      }else{
+        points.add(trimStart-offset);
+        points.add(trimStart+Math.max(0,backing.fadeInSeconds??0)-offset);
+        points.add(trimEnd-offset);
+        points.add(trimEnd-Math.max(0,backing.fadeOutSeconds??0)-offset);
+      }
+      const automationTimes=[...points].filter(time=>Number.isFinite(time)&&time>=start&&time<=arrangementSeconds).sort((a,b)=>a-b);
+      gain.gain.setValueAtTime(gainAt(start),start);
+      for(const time of automationTimes)if(time>start+0.0001)gain.gain.linearRampToValueAtTime(gainAt(time),time);
+      source.start(start,mediaOffset,Math.max(0,arrangementSeconds-start));
     }
   }
   const rendered = await context.startRendering();

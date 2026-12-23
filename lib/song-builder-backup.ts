@@ -39,7 +39,17 @@ export function readBuilderArchive(input: unknown): BuilderArchive | undefined {
   });
   const b = value.backing;
   if (b && (typeof b.name !== 'string' || typeof b.type !== 'string' || !b.type.startsWith('audio/') || typeof b.base64 !== 'string' || b.base64.length > 84 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b.base64) || b.base64.length % 4 !== 0 || !Number.isFinite(b.duration) || b.duration <= 0 || !Number.isFinite(b.downbeat) || b.downbeat < -30 || b.downbeat > b.duration || !Number.isFinite(b.volume) || b.volume < 0 || b.volume > 1 || !Array.isArray(b.peaks) || b.peaks.length > 600 || !b.peaks.every(p => Number.isFinite(p) && p >= 0 && p <= 1))) throw new Error('Invalid backing audio.');
-  return { settings: normalizeSongBuilderSettings(value.settings), swing: Number.isFinite(value.swing) ? Math.max(50, Math.min(75,value.swing)) : 50, takes, versions, backing: b };
+  const backing = b ? {
+    ...b,
+    trimStart: typeof b.trimStart === 'number' && Number.isFinite(b.trimStart) ? Math.max(0, Math.min(b.duration - 0.05, b.trimStart)) : 0,
+    trimEnd: typeof b.trimEnd === 'number' && Number.isFinite(b.trimEnd) ? Math.max(0.05, Math.min(b.duration, b.trimEnd)) : b.duration,
+    fadeInSeconds: typeof b.fadeInSeconds === 'number' && Number.isFinite(b.fadeInSeconds) ? Math.max(0, Math.min(60, b.fadeInSeconds)) : 0,
+    fadeOutSeconds: typeof b.fadeOutSeconds === 'number' && Number.isFinite(b.fadeOutSeconds) ? Math.max(0, Math.min(60, b.fadeOutSeconds)) : 0,
+    loopTrimmedRegion: b.loopTrimmedRegion === true,
+    sectionVolume: b.sectionVolume && typeof b.sectionVolume === 'object' ? Object.fromEntries(Object.entries(b.sectionVolume).filter(([id, curve]) => typeof id === 'string' && curve && Number.isFinite(curve.from) && Number.isFinite(curve.to)).slice(0, 32).map(([id, curve]) => [id, { from: Math.max(0, Math.min(1, curve.from)), to: Math.max(0, Math.min(1, curve.to)) }])) : undefined,
+  } : undefined;
+  if (backing && backing.trimEnd < backing.trimStart + 0.05) backing.trimEnd = Math.min(backing.duration, backing.trimStart + 0.05);
+  return { settings: normalizeSongBuilderSettings(value.settings), swing: Number.isFinite(value.swing) ? Math.max(50, Math.min(75,value.swing)) : 50, takes, versions, backing };
 }
 export async function unpackBuilderWorkspace(songId: string, archive: BuilderArchive) {
   if (archive.backing) {

@@ -30,6 +30,19 @@ Also check count-in and loop behavior, audible transitions, whether section labe
 
 For imported-stem package review, confirm that export is blocked until each stem has a source or attribution and a license or permission note. Check that those notes travel with the package and remain editable after import. A completed metadata gate does not establish that the claimed license is valid; a reviewer must check the source terms before accepting a set as rights-cleared.
 
+## Trainer notation and score fidelity
+
+Have the reviewer practise one beginner groove, one syncopated groove with a fill, and one imported passage with a meter or tempo change. Ask them to follow the staff on screen without relying on the step grid. Compare the live bar, beat count, playhead, and any feedback marks with the written score; then try an in-round tempo ramp, export the score, and save a played pass as a groove.
+
+| Review area | Clear and accurate? | Bar / step reference | Notes / requested changes | Decision |
+| --- | --- | --- | --- | --- |
+| Notation matches the intended drum voices and rhythm | — | — | — | Pending |
+| Meter changes and beat counts are easy to follow | — | — | — | Pending |
+| Tempo changes and ramp are audible and readable | — | — | — | Pending |
+| Playhead and performance feedback point to the right notes | — | — | — | Pending |
+| Groove/fill transition and return feel musically sensible | — | — | — | Pending |
+| Saved take remains editable and aligned to the score | — | — | — | Pending |
+
 ## Learning guidance
 
 - Does each suggested exercise match the stated skill and difficulty?

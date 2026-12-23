@@ -11,7 +11,7 @@ export const SIGHT_VOICES: Instrument[] = ['kick', 'snare', 'hihat', 'tom', 'cra
 export function isSightVoice(voice: TrainerVoice): voice is Instrument { return SIGHT_VOICES.some(candidate => candidate === voice); }
 function sightVoiceOrder(voice: TrainerVoice) { return SIGHT_VOICES.findIndex(candidate => candidate === voice); }
 export type SightStyle = 'varied' | 'rock' | 'shuffle' | 'fill' | 'half-time' | 'funk' | 'latin';
-export type SightRhythmFocus = 'mixed' | 'quarters' | 'eighths' | 'sixteenths' | 'triplets';
+export type SightRhythmFocus = 'mixed' | 'quarters' | 'eighths' | 'sixteenths' | 'triplets' | 'quintuplets' | 'septuplets';
 export type SightDensity = 'light' | 'balanced' | 'dense';
 export type SightCountSubdivision = 'quarter' | 'eighth' | 'sixteenth';
 export type SightMeter = '2/4' | '3/4' | '4/4' | '5/4' | '6/8' | '7/8' | '9/8' | '12/8';
@@ -19,15 +19,16 @@ export type SightRudiment = 'flam' | 'drag' | 'buzz-roll' | 'double-stroke' | 'p
 export type SightTempoShape = 'steady' | 'accelerando' | 'ritardando';
 export type SightSettings = { level: Level; bpm: number; bars: number; meter: SightMeter; mixedMeters?: boolean; mixedSubdivisions?: boolean; tempoShape?: SightTempoShape; articulationFocus?: MidiArticulation | null; dynamicsFocus?: boolean; rudimentFocus?: SightRudiment | null; triplets: boolean; snareOnly: boolean; focusVoice: Instrument | 'mixed'; focusRhythm: SightRhythmFocus; style: SightStyle; density: SightDensity };
 export const DEFAULT_SIGHT_SETTINGS: SightSettings = { level: 'Beginner', bpm: 80, bars: 10, meter: '4/4', mixedMeters: false, mixedSubdivisions: false, tempoShape: 'steady', articulationFocus: null, dynamicsFocus: false, rudimentFocus: null, triplets: false, snareOnly: false, focusVoice: 'mixed', focusRhythm: 'mixed', style: 'varied', density: 'balanced' };
-export type SightExercise = { version: 1 | 2 | 3 | 4 | 5 | 6; seed: number; settings: SightSettings; subdivision: 4 | 8 | 12 | 16 | 48; beatSubdivisions?: Array<8 | 12 | 16>; beatsPerBar: number; stepsPerBar: number; barMeters?: SightMeter[]; hits: PatternHit[]; sourceLabel?: string };
+export type SightExercise = { version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; seed: number; settings: SightSettings; subdivision: 4 | 8 | 12 | 16 | 20 | 28 | 48; beatSubdivisions?: Array<8 | 12 | 16>; beatsPerBar: number; stepsPerBar: number; barMeters?: SightMeter[]; hits: PatternHit[]; sourceLabel?: string };
 export type SightPhase = 'setup' | 'preview' | 'count-in' | 'playing' | 'results';
 export type SightInput = 'keyboard' | 'touch' | 'midi' | 'audio-voices';
 export type SightHit = { instrument: TrainerVoice; atMs: number; midiArticulation?: MidiArticulation; velocity?: number; sticking?: 'R' | 'L' };
-export type SightFluency = Partial<Record<'quarters' | 'eighths' | 'sixteenths' | 'triplets' | 'syncopation' | 'rests', number>>;
+export type SightFluency = Partial<Record<'quarters' | 'eighths' | 'sixteenths' | 'triplets' | 'quintuplets' | 'septuplets' | 'syncopation' | 'rests', number>>;
 export type SightContextError = { context: 'after-rest' | 'barline-entry' | 'group-entry' | 'offbeat' | 'voice-change'; count: number };
-export type SightAttempt = { id: string; playedAt: string; version: 1 | 2 | 3 | 4 | 5 | 6; seed: number; settings: SightSettings; source: SightInput; inputProfile: string; classification: 'reading' | 'practice' | 'assisted'; targetPlayback?: boolean; score: number; accuracy: number; dynamicAccuracy?: number | null; rudimentAccuracy?: number | null; contextErrors?: SightContextError[]; meanOffsetMs: number | null; timingSpreadMs?: number | null; pulseRecovery?: number | null; confidence?: number | null; inputCalibrated?: boolean; inputCalibrationSpreadMs?: number | null; inputCalibrationAt?: string | null; inputTimingCorrectionMs?: number; earlyHits?: number; lateHits?: number; fingerprint?: string; misses: number; extras: number; fluency?: SightFluency; voiceScores?: Partial<Record<Instrument, number>>; sourceLabel?: string; previewSeconds?: 0 | 5 | 10; countInBars?: 0 | 1 | 2; assignmentTitle?: string; assignmentDueDate?: string; assignmentMinimumAccuracy?: number };
+export type SightTeacherReportLine = { bar: number; voice: Instrument; expected: number; misses: number; extras: number; early: number; late: number; meanOffsetMs: number | null };
+export type SightAttempt = { id: string; playedAt: string; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; seed: number; settings: SightSettings; source: SightInput; inputProfile: string; classification: 'reading' | 'practice' | 'assisted'; targetPlayback?: boolean; score: number; accuracy: number; dynamicAccuracy?: number | null; rudimentAccuracy?: number | null; contextErrors?: SightContextError[]; meanOffsetMs: number | null; timingSpreadMs?: number | null; pulseRecovery?: number | null; confidence?: number | null; inputCalibrated?: boolean; inputCalibrationSpreadMs?: number | null; inputCalibrationAt?: string | null; inputTimingCorrectionMs?: number; earlyHits?: number; lateHits?: number; fingerprint?: string; misses: number; extras: number; fluency?: SightFluency; voiceScores?: Partial<Record<Instrument, number>>; sourceLabel?: string; previewSeconds?: 0 | 5 | 10; countInBars?: 0 | 1 | 2; assignmentTitle?: string; assignmentDueDate?: string; assignmentMinimumAccuracy?: number };
 export type SightSourcePattern = { id: string; label: string; level: Level; meter: string; subdivision: number; beats: number; bpm: number; hits: PatternHit[] };
-export type SightCustomTemplate = { id: string; name: string; level: Level; meter: SightMeter; subdivision: 4 | 8 | 12 | 16; beats: number; bars?: number; hits: PatternHit[]; createdAt: string };
+export type SightCustomTemplate = { id: string; name: string; level: Level; meter: SightMeter; subdivision: 4 | 8 | 12 | 16 | 20 | 28 | 48; beatSubdivisions?: Array<8 | 12 | 16>; beats: number; bars?: number; hits: PatternHit[]; createdAt: string };
 export const SIGHT_TEMPLATES_KEY = 'drum-hero:sight-reading-templates:v1';
 export type SightPhrasePack = { version: 1; name: string; templates: SightCustomTemplate[] };
 
@@ -39,15 +40,21 @@ export function parseSightTemplates(raw: string | null): SightCustomTemplate[] {
     const rows = value.slice(-40).filter((item): item is SightCustomTemplate => {
       if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[a-z0-9-]{1,100}$/i.test(item.id) || ids.has(item.id) ||
           typeof item.name !== 'string' || !item.name.trim() || item.name.length > 80 || !['Beginner','Intermediate','Advanced'].includes(item.level) ||
-          !['2/4','3/4','4/4','5/4','6/8','7/8','9/8','12/8'].includes(item.meter) || !sightMeters(item.level).includes(item.meter) || ![4,8,12,16].includes(item.subdivision) ||
+          !['2/4','3/4','4/4','5/4','6/8','7/8','9/8','12/8'].includes(item.meter) || !sightMeters(item.level).includes(item.meter) || ![4,8,12,16,20,28,48].includes(item.subdivision) ||
           !Number.isFinite(item.beats) || item.beats !== sightMeterBeats(item.meter) || (item.bars !== undefined && ![1,2,4].includes(item.bars)) || !Array.isArray(item.hits) || item.hits.length < 1 || item.hits.length > 480 ||
           typeof item.createdAt !== 'string' || !Number.isFinite(Date.parse(item.createdAt))) return false;
-      if ((item.level === 'Beginner' && (item.subdivision === 12 || item.subdivision === 16)) || (item.level !== 'Advanced' && item.subdivision === 12) || (sightMeterDenominator(item.meter) === 8 && item.subdivision % 8 !== 0)) return false;
-      const steps = Math.round(item.beats * item.subdivision / 4) * (item.bars ?? 1);
+      const beatCount = Math.round(item.beats) * (item.bars ?? 1);
+      const mixedGrid = item.subdivision === 48;
+      if ((item.level === 'Beginner' && [12,16,20,28,48].includes(item.subdivision)) || (item.level !== 'Advanced' && [12,20,28,48].includes(item.subdivision)) ||
+          (sightMeterDenominator(item.meter) === 8 && item.subdivision !== 48 && item.subdivision % 8 !== 0) ||
+          (mixedGrid && (!Array.isArray(item.beatSubdivisions) || item.beatSubdivisions.length !== beatCount || !item.beatSubdivisions.every((grid: number) => [8,12,16].includes(grid)))) ||
+          (!mixedGrid && item.beatSubdivisions !== undefined)) return false;
+      const steps = mixedGrid ? beatCount * 12 : Math.round(item.beats * item.subdivision / 4) * (item.bars ?? 1);
       if (!item.hits.every((hit: PatternHit) => hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < steps && isSightVoice(hit.instrument) &&
           (hit.accent === undefined || typeof hit.accent === 'boolean') && (hit.sticking === undefined || hit.sticking === 'R' || hit.sticking === 'L') &&
           (hit.articulation === undefined || ['flam','drag','buzz'].includes(hit.articulation)) &&
           (hit.midiArticulationTarget === undefined || ['closed-hat','open-hat','pedal-hat','foot-splash','ride','crash','rimshot','side-stick'].includes(hit.midiArticulationTarget)))) return false;
+      if (mixedGrid && !item.hits.every((hit: PatternHit) => { const grid = item.beatSubdivisions[Math.floor(hit.step / 12)]; return (hit.step % 12) % (12 / (grid / 4)) === 0; })) return false;
       const unique = new Set(item.hits.map((hit: PatternHit) => `${hit.step}/${hit.instrument}`));
       if (unique.size !== item.hits.length || [...new Set(item.hits.map((hit: PatternHit) => hit.step))].some(step => item.hits.filter((hit: PatternHit) => hit.step === step).length > 3)) return false;
       ids.add(item.id);
@@ -79,7 +86,7 @@ export function sightMeterGrouping(meter: SightMeter) {
   if (meter === '12/8') return '3+3+3+3';
   return meter === '4/4' ? '2+2' : meter === '2/4' || meter === '3/4' ? meter[0] : meter;
 }
-function sightExerciseVersion(settings: SightSettings): SightExercise['version'] { return settings.mixedSubdivisions ? 6 : settings.rudimentFocus ? 5 : settings.dynamicsFocus ? 4 : settings.articulationFocus ? 3 : settings.mixedMeters ? 2 : 1; }
+function sightExerciseVersion(settings: SightSettings): SightExercise['version'] { return settings.focusRhythm === 'quintuplets' ? 7 : settings.focusRhythm === 'septuplets' ? 8 : settings.mixedSubdivisions ? 6 : settings.rudimentFocus ? 5 : settings.dynamicsFocus ? 4 : settings.articulationFocus ? 3 : settings.mixedMeters ? 2 : 1; }
 export function sightExerciseMeters(exercise: SightExercise): SightMeter[] { return exercise.barMeters?.length === exercise.settings.bars ? exercise.barMeters : Array.from({ length: exercise.settings.bars }, () => exercise.settings.meter); }
 export function sightBarStarts(exercise: SightExercise): number[] {
   const starts: number[] = []; let step = 0;
@@ -95,6 +102,37 @@ export function sightStepBar(exercise: SightExercise, step: number) {
 }
 export function sightStepLocal(exercise: SightExercise, step: number) { const bar = sightStepBar(exercise, step); return step - (sightBarStarts(exercise)[bar] ?? 0); }
 export function sightTotalBeats(exercise: SightExercise) { return sightExerciseMeters(exercise).reduce((sum, meter) => sum + sightMeterBeats(meter), 0); }
+export function parseSightExerciseSnapshot(value: unknown): SightExercise | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Partial<SightExercise>;
+  if (!Number.isInteger(row.seed) || row.seed! < 0 || row.seed! > 0xffffffff || ![1,2,3,4,5,6,7,8].includes(row.version as number) ||
+      !row.settings || !Array.isArray(row.hits) || row.hits.length < 1 || row.hits.length > 10000 ||
+      ![4,8,12,16,20,28,48].includes(row.subdivision as number) || !Number.isFinite(row.beatsPerBar) || !Number.isInteger(row.stepsPerBar) || row.stepsPerBar! < 1 ||
+      (row.sourceLabel !== undefined && (typeof row.sourceLabel !== 'string' || row.sourceLabel.length > 160))) return null;
+  const settings = normalizeSightSettings(row.settings as SightSettings);
+  const version = row.version as SightExercise['version'];
+  if (Object.entries(settings).some(([key, setting]) => JSON.stringify((row.settings as SightSettings)[key as keyof SightSettings]) !== JSON.stringify(setting))) return null;
+  const barMeters = row.barMeters;
+  if (barMeters !== undefined && (!Array.isArray(barMeters) || barMeters.length !== settings.bars || barMeters.some(meter => !sightMeters(settings.level).includes(meter)))) return null;
+  const meters = barMeters?.length === settings.bars ? barMeters : Array.from({ length: settings.bars }, () => settings.meter);
+  const beats = sightMeterBeats(meters[0]);
+  const mixedGrid = row.subdivision === 48;
+  const beatCount = Math.round(meters.reduce((sum, meter) => sum + sightMeterBeats(meter), 0));
+  if (Math.abs(Number(row.beatsPerBar) - beats) > 0.0001 || row.stepsPerBar !== Math.round(beats * Number(row.subdivision) / 4) ||
+      (mixedGrid && (!Array.isArray(row.beatSubdivisions) || row.beatSubdivisions.length !== beatCount || !row.beatSubdivisions.every(grid => [8,12,16].includes(grid)))) ||
+      (!mixedGrid && row.beatSubdivisions !== undefined) || (settings.mixedMeters && version < 2) || (settings.articulationFocus && version < 3) || (settings.dynamicsFocus && version < 4) || (settings.rudimentFocus && version < 5) || (settings.mixedSubdivisions && version < 6) || (settings.focusRhythm === 'quintuplets' && version !== 7) || (settings.focusRhythm === 'septuplets' && version !== 8) || (mixedGrid && version !== 6) || (version === 6 && !mixedGrid) || (version === 7 && settings.focusRhythm !== 'quintuplets') || (version === 8 && settings.focusRhythm !== 'septuplets')) return null;
+  if (settings.focusRhythm === 'quintuplets' && row.subdivision !== 20 || settings.focusRhythm === 'septuplets' && row.subdivision !== 28 || version === 7 && row.subdivision !== 20 || version === 8 && row.subdivision !== 28) return null;
+  const totalSteps = meters.reduce((sum, meter) => sum + Math.round(sightMeterBeats(meter) * Number(row.subdivision) / 4), 0);
+  if (!row.hits.every(hit => hit && Number.isInteger(hit.step) && hit.step >= 0 && hit.step < totalSteps && isSightVoice(hit.instrument) &&
+      (hit.accent === undefined || typeof hit.accent === 'boolean') && (hit.sightSubdivision === undefined || [4,8,12,16,20,28].includes(hit.sightSubdivision)) &&
+      (hit.velocityTarget === undefined || Number.isInteger(hit.velocityTarget) && hit.velocityTarget >= 1 && hit.velocityTarget <= 127) &&
+      (hit.sticking === undefined || hit.sticking === 'R' || hit.sticking === 'L') &&
+      (hit.articulation === undefined || ['flam','drag','buzz'].includes(hit.articulation)) &&
+      (hit.midiArticulationTarget === undefined || ['closed-hat','open-hat','pedal-hat','foot-splash','ride','crash','rimshot','side-stick'].includes(hit.midiArticulationTarget)))) return null;
+  if (mixedGrid && !row.hits.every(hit => { const grid = row.beatSubdivisions?.[Math.floor(hit.step / 12)]; return !!grid && (hit.step % 12) % (12 / (grid / 4)) === 0; })) return null;
+  if (new Set(row.hits.map(hit => `${hit.step}/${hit.instrument}`)).size !== row.hits.length || [...new Set(row.hits.map(hit => hit.step))].some(step => row.hits!.filter(hit => hit.step === step).length > 3)) return null;
+  return { ...row, seed: row.seed!, version: row.version as SightExercise['version'], settings, hits: row.hits.map(hit => ({ ...hit })), ...(barMeters ? { barMeters: [...barMeters] } : {}), ...(row.beatSubdivisions ? { beatSubdivisions: [...row.beatSubdivisions] } : {}) } as SightExercise;
+}
 export function sightBarBeatStarts(exercise: SightExercise) {
   const starts: number[] = []; let beat = 0;
   for (const meter of sightExerciseMeters(exercise)) { starts.push(beat); beat += sightMeterBeats(meter); }
@@ -115,13 +153,15 @@ export function sightBarsForDuration(settings: Pick<SightSettings, 'bpm' | 'mete
 export function createSightExerciseFromPattern(settings: SightSettings, pattern: SightSourcePattern, seed: number): SightExercise | null {
   const meter = pattern.meter.match(/^(2\/4|3\/4|4\/4|5\/4|6\/8|7\/8|9\/8|12\/8)/)?.[1] as SightSettings['meter'] | undefined;
   const subdivision = pattern.subdivision;
-  if (!meter || ![4, 8, 12, 16].includes(subdivision) || sightMeterDenominator(meter) === 8 && subdivision % 8 !== 0) return null;
+  if (!meter || ![4, 8, 12, 16, 20, 28].includes(subdivision) || sightMeterDenominator(meter) === 8 && subdivision % 8 !== 0) return null;
   const beatsPerBar = sightMeterBeats(meter);
+  if ([20, 28].includes(subdivision) && (pattern.level !== 'Advanced' || sightMeterDenominator(meter) !== 4)) return null;
   const stepsPerBar = Math.round(beatsPerBar * subdivision / 4);
   const sourceBars = Math.floor((pattern.beats + 0.00001) / beatsPerBar);
   if (sourceBars < 1 || stepsPerBar < 1) return null;
   const bars = Math.max(1, Math.min(80, settings.bars, sourceBars));
-  const finalSettings = normalizeSightSettings({ ...settings, level: pattern.level, meter, mixedMeters: false, mixedSubdivisions: false, articulationFocus: null, bars });
+  const sourceRhythm: SightRhythmFocus = subdivision === 4 ? 'quarters' : subdivision === 8 ? 'eighths' : subdivision === 12 && pattern.level === 'Advanced' && sightMeterDenominator(meter) === 4 ? 'triplets' : subdivision === 16 && pattern.level !== 'Beginner' ? 'sixteenths' : subdivision === 20 ? 'quintuplets' : subdivision === 28 ? 'septuplets' : 'mixed';
+  const finalSettings = normalizeSightSettings({ ...settings, level: pattern.level, meter, focusRhythm: sourceRhythm, mixedMeters: false, mixedSubdivisions: false, articulationFocus: null, rudimentFocus: null, bars });
   const choices = Math.max(1, sourceBars - bars + 1);
   const offset = (seed >>> 0) % choices * stepsPerBar;
   const hits = pattern.hits.filter(hit => isSightVoice(hit.instrument) && hit.step >= offset && hit.step < offset + bars * stepsPerBar)
@@ -132,15 +172,19 @@ export function createSightExerciseFromPattern(settings: SightSettings, pattern:
   return { version: sightExerciseVersion(finalSettings), seed: seed >>> 0, settings: finalSettings, subdivision: subdivision as SightExercise['subdivision'], beatsPerBar, stepsPerBar, hits, sourceLabel: pattern.label.slice(0, 160) };
 }
 export function createSightExerciseFromTemplate(settings: SightSettings, template: SightCustomTemplate, seed: number): SightExercise {
-  const normalized = normalizeSightSettings({ ...settings, level: template.level, meter: template.meter, mixedMeters: false, mixedSubdivisions: false, articulationFocus: null, bars: settings.bars });
-  const stepsPerBar = Math.round(template.beats * template.subdivision / 4);
+  const hasMixedGrid = !!template.beatSubdivisions?.length;
+  const templateRhythm: SightRhythmFocus = template.subdivision === 4 ? 'quarters' : template.subdivision === 8 ? 'eighths' : template.subdivision === 12 && template.level === 'Advanced' && sightMeterDenominator(template.meter) === 4 ? 'triplets' : template.subdivision === 16 && template.level !== 'Beginner' ? 'sixteenths' : template.subdivision === 20 ? 'quintuplets' : template.subdivision === 28 ? 'septuplets' : 'mixed';
+  const normalized = normalizeSightSettings({ ...settings, level: template.level, meter: template.meter, focusRhythm: hasMixedGrid ? 'mixed' : templateRhythm, mixedMeters: false, mixedSubdivisions: hasMixedGrid, articulationFocus: null, rudimentFocus: null, bars: settings.bars });
+  const stepsPerBar = hasMixedGrid ? Math.round(template.beats) * 12 : Math.round(template.beats * template.subdivision / 4);
   const phraseBars = Math.max(1, Math.min(4, template.bars ?? 1));
   const phraseSteps = stepsPerBar * phraseBars;
   const phrase = template.hits.map(hit => ({ ...hit }));
   const hits = Array.from({ length: Math.ceil(normalized.bars / phraseBars) }, (_, repeat) => phrase.map(hit => ({ ...hit, step: hit.step + repeat * phraseSteps }))).flat()
     .filter(hit => hit.step < normalized.bars * stepsPerBar);
   applyDynamicsTargets(hits, normalized);
-  const exercise: SightExercise = { version: sightExerciseVersion(normalized), seed: seed >>> 0, settings: normalized, subdivision: template.subdivision, beatsPerBar: template.beats, stepsPerBar, hits: hits.sort((a, b) => a.step - b.step || sightVoiceOrder(a.instrument) - sightVoiceOrder(b.instrument)), sourceLabel: template.name };
+  const phraseBeats = Math.round(template.beats) * phraseBars;
+  const beatSubdivisions = hasMixedGrid ? Array.from({ length: Math.ceil(normalized.bars / phraseBars) }, () => template.beatSubdivisions!.slice(0, phraseBeats)).flat().slice(0, Math.round(normalized.bars * template.beats)) : undefined;
+  const exercise: SightExercise = { version: sightExerciseVersion(normalized), seed: seed >>> 0, settings: normalized, subdivision: template.subdivision, ...(beatSubdivisions ? { beatSubdivisions } : {}), beatsPerBar: template.beats, stepsPerBar, hits: hits.sort((a, b) => a.step - b.step || sightVoiceOrder(a.instrument) - sightVoiceOrder(b.instrument)), sourceLabel: template.name };
   return exercise;
 }
 export function sightVoiceScores(exercise: SightExercise, rated: RatedHit[]): Partial<Record<Instrument, number>> {
@@ -152,6 +196,25 @@ export function sightVoiceScores(exercise: SightExercise, rated: RatedHit[]): Pa
     scores[voice] = Math.round(matched * 100 / targets.length);
   }
   return scores;
+}
+export function createSightTeacherReport(exercise: SightExercise, rated: RatedHit[]): SightTeacherReportLine[] {
+  const rows: SightTeacherReportLine[] = [];
+  for (let bar = 0; bar < exercise.settings.bars; bar++) for (const voice of SIGHT_VOICES) {
+    const expected = exercise.hits.filter(hit => hit.instrument === voice && sightStepBar(exercise, hit.step) === bar).length;
+    const events = rated.filter(hit => hit.instrument === voice && hit.step !== undefined && sightStepBar(exercise, hit.step) === bar);
+    if (!expected && !events.length) continue;
+    const offsets = events.flatMap(hit => hit.offsetMs === null || hit.offsetMs === undefined ? [] : [hit.offsetMs]);
+    rows.push({ bar: bar + 1, voice, expected, misses: events.filter(hit => hit.rating === 'miss').length, extras: events.filter(hit => hit.rating === 'extra').length,
+      early: offsets.filter(offset => offset < -50).length, late: offsets.filter(offset => offset > 50).length,
+      meanOffsetMs: offsets.length ? Math.round(offsets.reduce((sum, offset) => sum + offset, 0) / offsets.length) : null });
+  }
+  return rows;
+}
+export function isValidSightTeacherReport(value: unknown): value is SightTeacherReportLine[] {
+  return Array.isArray(value) && value.length <= 400 && value.every(row => row && Number.isInteger(row.bar) && row.bar >= 1 && row.bar <= 80 &&
+    SIGHT_VOICES.includes(row.voice) && Number.isInteger(row.expected) && row.expected >= 0 && row.expected <= 1000 &&
+    ['misses', 'extras', 'early', 'late'].every(key => Number.isInteger(row[key as keyof SightTeacherReportLine]) && (row[key as keyof SightTeacherReportLine] as number) >= 0 && (row[key as keyof SightTeacherReportLine] as number) <= 1000) &&
+    (row.meanOffsetMs === null || row.meanOffsetMs === undefined || Number.isInteger(row.meanOffsetMs) && Math.abs(row.meanOffsetMs) <= 100));
 }
 export function sightDynamicAccuracy(exercise: SightExercise, rated: RatedHit[]): number | null {
   if (!exercise.settings.dynamicsFocus) return null;
@@ -233,6 +296,8 @@ export function adaptiveSightSettings(settings: SightSettings, accuracy: number,
     if (next.focusRhythm === 'quarters') next.focusRhythm = 'eighths';
     else if (next.focusRhythm === 'eighths' && next.level !== 'Beginner') next.focusRhythm = 'sixteenths';
     else if (next.focusRhythm === 'sixteenths' && next.level === 'Advanced' && sightMeterDenominator(next.meter) === 4) next.focusRhythm = 'triplets';
+    else if (next.focusRhythm === 'triplets' && next.level === 'Advanced' && sightMeterDenominator(next.meter) === 4) next.focusRhythm = 'quintuplets';
+    else if (next.focusRhythm === 'quintuplets' && next.level === 'Advanced' && sightMeterDenominator(next.meter) === 4) next.focusRhythm = 'septuplets';
     else if (next.style === 'varied' && next.density === 'light') next.density = 'balanced';
     else if (next.style === 'varied' && next.density === 'balanced') next.density = 'dense';
     else if (next.bpm < 200) next.bpm = Math.min(200, next.bpm + 5);
@@ -272,10 +337,11 @@ export function normalizeSightSettings(value: SightSettings): SightSettings {
   const meter = sightMeters(level).includes(value.meter) ? value.meter : '4/4';
   const requestedBars = Number(value.bars);
   const bars = Math.max(1, Math.min(80, Number.isFinite(requestedBars) ? Math.round(requestedBars) : 2));
-  const focusRhythm = ['mixed', 'quarters', 'eighths', 'sixteenths', 'triplets'].includes(value.focusRhythm) ? value.focusRhythm : 'mixed';
+  const focusRhythm = ['mixed', 'quarters', 'eighths', 'sixteenths', 'triplets', 'quintuplets', 'septuplets'].includes(value.focusRhythm) ? value.focusRhythm : 'mixed';
   const mixedMeters = level !== 'Beginner' && bars > 1 && value.mixedMeters === true;
   const rhythmAllowed = focusRhythm !== 'triplets' || level === 'Advanced' && !['7/8','6/8','9/8','12/8'].includes(meter) && !mixedMeters;
   const rhythmLevelAllowed = focusRhythm !== 'sixteenths' || level !== 'Beginner';
+  const tupletAllowed = ['quintuplets', 'septuplets'].includes(focusRhythm) && level === 'Advanced' && sightMeterDenominator(meter) === 4 && !mixedMeters;
   const focusVoice = level === 'Beginner' && value.snareOnly ? 'snare' : value.focusVoice === 'mixed' || SIGHT_VOICES.includes(value.focusVoice) ? value.focusVoice : 'mixed';
   const styles: SightStyle[] = level === 'Beginner' ? ['varied', 'rock'] : level === 'Intermediate' ? ['varied', 'rock', 'fill', 'half-time', 'funk'] : ['varied', 'rock', 'shuffle', 'fill', 'half-time', 'funk', 'latin'];
   const style = styles.includes(value.style) && (value.style !== 'shuffle' || sightMeterDenominator(meter) !== 8 && !mixedMeters) ? value.style : 'varied';
@@ -287,9 +353,11 @@ export function normalizeSightSettings(value: SightSettings): SightSettings {
   const rudiments: SightRudiment[] = ['flam','drag','buzz-roll','double-stroke','paradiddle','six-stroke-roll','paradiddle-diddle','ratamacue','flam-accent'];
   const rudimentFocus = level === 'Advanced' && rudiments.includes(value.rudimentFocus as SightRudiment) ? value.rudimentFocus as SightRudiment : null;
   const finalMixedMeters = rudimentFocus ? false : mixedMeters;
-  const mixedSubdivisions = level === 'Advanced' && bars > 1 && value.mixedSubdivisions === true && !finalMixedMeters && sightMeterDenominator(meter) === 4 && rudimentFocus === null;
+  const mixedSubdivisions = level === 'Advanced' && value.mixedSubdivisions === true && !finalMixedMeters && sightMeterDenominator(meter) === 4 && rudimentFocus === null && !tupletAllowed;
   const tempoShape: SightTempoShape = ['steady','accelerando','ritardando'].includes(value.tempoShape ?? '') && bars > 1 ? value.tempoShape as SightTempoShape : 'steady';
-  return { level, bpm: Math.max(40, Math.min(200, Math.round(Number(value.bpm) || 80))), bars, meter, mixedMeters: finalMixedMeters, mixedSubdivisions, tempoShape, articulationFocus: mixedSubdivisions ? null : articulationFocus, dynamicsFocus: level === 'Advanced' && value.dynamicsFocus === true, rudimentFocus, triplets: level === 'Advanced' && value.triplets === true && !['7/8','6/8','9/8','12/8'].includes(meter) && !finalMixedMeters && !mixedSubdivisions, snareOnly: level === 'Beginner' && value.snareOnly === true || rudimentFocus !== null, focusVoice: rudimentFocus ? 'snare' : focusVoice, focusRhythm: mixedSubdivisions ? 'mixed' : style === 'shuffle' && !['mixed','triplets'].includes(normalizedRhythm) || finalMixedMeters && normalizedRhythm === 'triplets' ? 'mixed' : normalizedRhythm, style: rudimentFocus || mixedSubdivisions ? 'varied' : style, density, };
+  const resolvedRhythm = rhythmAllowed && rhythmLevelAllowed && (tupletAllowed && rudimentFocus === null || !['quintuplets','septuplets'].includes(focusRhythm)) ? focusRhythm : 'mixed';
+  const useTupletRhythm = resolvedRhythm === 'quintuplets' || resolvedRhythm === 'septuplets';
+  return { level, bpm: Math.max(40, Math.min(200, Math.round(Number(value.bpm) || 80))), bars, meter, mixedMeters: finalMixedMeters, mixedSubdivisions, tempoShape, articulationFocus: mixedSubdivisions ? null : articulationFocus, dynamicsFocus: level === 'Advanced' && value.dynamicsFocus === true, rudimentFocus, triplets: level === 'Advanced' && value.triplets === true && !['7/8','6/8','9/8','12/8'].includes(meter) && !finalMixedMeters && !mixedSubdivisions, snareOnly: level === 'Beginner' && value.snareOnly === true || rudimentFocus !== null, focusVoice: rudimentFocus ? 'snare' : focusVoice, focusRhythm: mixedSubdivisions ? 'mixed' : resolvedRhythm, style: rudimentFocus || mixedSubdivisions || useTupletRhythm ? 'varied' : style, density, };
 }
 export function sightBarBpm(exercise: SightExercise, bar: number) {
   const base = exercise.settings.bpm;
@@ -326,7 +394,10 @@ export function sightTimeAtStep(exercise: SightExercise, step: number) {
 export function sightBpmAtStep(exercise: SightExercise, step: number) { return sightBarBpm(exercise, sightStepBar(exercise, step)); }
 export function sightFingerprint(exercise: SightExercise) {
   const meters = sightExerciseMeters(exercise), meterSignature = meters.every(meter => meter === meters[0]) ? meters[0] : meters.join('-');
-  return `${meterSignature}:${exercise.subdivision}:${exercise.settings.rudimentFocus ?? ''}:${exercise.settings.tempoShape ?? 'steady'}:${exercise.beatSubdivisions?.join('-') ?? ''}:${exercise.hits.map(h => `${h.step}/${h.instrument}/${Number(h.accent ?? false)}${h.articulation ? `/${h.articulation}` : ''}${h.sticking ? `/${h.sticking}` : ''}${h.midiArticulationTarget ? `/${h.midiArticulationTarget}` : ''}${h.velocityTarget === undefined ? '' : `/v${h.velocityTarget}`}`).join(',')}`;
+  const extendedSignature = exercise.settings.rudimentFocus || exercise.settings.tempoShape && exercise.settings.tempoShape !== 'steady' || exercise.beatSubdivisions?.length
+    ? `:${exercise.settings.rudimentFocus ?? ''}:${exercise.settings.tempoShape ?? 'steady'}:${exercise.beatSubdivisions?.join('-') ?? ''}`
+    : '';
+  return `${meterSignature}:${exercise.subdivision}${extendedSignature}:${exercise.hits.map(h => `${h.step}/${h.instrument}/${Number(h.accent ?? false)}${h.articulation ? `/${h.articulation}` : ''}${h.sticking ? `/${h.sticking}` : ''}${h.midiArticulationTarget ? `/${h.midiArticulationTarget}` : ''}${h.velocityTarget === undefined ? '' : `/v${h.velocityTarget}`}`).join(',')}`;
 }
 /** v1 LCG and integer template choices are mirrored in Swift; fixtures pin the wire-independent musical output. */
 export function generateSightExercise(settings: SightSettings, seed: number, previous?: string): SightExercise {
@@ -338,11 +409,11 @@ export function generateSightExercise(settings: SightSettings, seed: number, pre
     let state = actualSeed;
     const next = (max: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return Math.floor(state / 4294967296 * max); };
     const beatsPerBar = sightMeterBeats(config.meter);
-    const subdivision = config.rudimentFocus ? 16 : config.style === 'shuffle' ? 12 : config.focusRhythm === 'quarters' ? 4 : config.focusRhythm === 'eighths' ? 8 : config.focusRhythm === 'sixteenths' ? 16 : config.focusRhythm === 'triplets' ? 12 : config.triplets ? 12 : config.level === 'Beginner' ? (actualSeed % 2 === 0 ? 4 : 8) : 16;
+    const subdivision = config.rudimentFocus ? 16 : config.focusRhythm === 'quintuplets' ? 20 : config.focusRhythm === 'septuplets' ? 28 : config.style === 'shuffle' ? 12 : config.focusRhythm === 'quarters' ? 4 : config.focusRhythm === 'eighths' ? 8 : config.focusRhythm === 'sixteenths' ? 16 : config.focusRhythm === 'triplets' ? 12 : config.triplets ? 12 : config.level === 'Beginner' ? (actualSeed % 2 === 0 ? 4 : 8) : 16;
     const stepsPerBar = Math.round(beatsPerBar * subdivision / 4);
     const hits: PatternHit[] = [];
     // Each beat chooses a small playable rhythm; at most two hands plus one foot at any instant.
-    const templates = subdivision === 4 ? [[0], [0], [], [0]] : subdivision === 8 ? [[0], [0, 1], [1], []] : subdivision === 12 ? [[0, 1, 2], [0, 2], [1], []] : [[0, 2], [0, 3], [1, 2], [0, 1, 3], [2], []];
+    const templates = subdivision === 4 ? [[0], [0], [], [0]] : subdivision === 8 ? [[0], [0, 1], [1], []] : subdivision === 12 ? [[0, 1, 2], [0, 2], [1], []] : subdivision === 20 ? [[0], [0, 2], [1, 3], [0, 2, 4], [2, 4], []] : subdivision === 28 ? [[0], [0, 2, 4], [1, 3, 5], [0, 2, 4, 6], [0, 3, 6], []] : [[0, 2], [0, 3], [1, 2], [0, 1, 3], [2], []];
     const unit = subdivision / 4;
     for (let bar = 0; bar < config.bars; bar++) {
       if (config.rudimentFocus) {
@@ -414,7 +485,9 @@ export function generateSightExercise(settings: SightSettings, seed: number, pre
           ? (config.density === 'light' ? [[0], [0], [], [0]] : [[0, 1], [0, 1], [1], [0]])
           : subdivision === 12
             ? (config.density === 'light' ? [[0], [0], [2], []] : [[0, 1, 2], [0, 2], [1, 2], [0, 1, 2]])
-            : (config.density === 'light' ? [[0], [0, 2], [2], []] : [[0, 1, 2, 3], [0, 2, 3], [0, 1, 3], [1, 2, 3]]);
+            : subdivision === 20 || subdivision === 28
+              ? (config.density === 'light' ? [[0], [0], [Math.floor(unit / 2)], []] : templates.slice(0, 4))
+              : (config.density === 'light' ? [[0], [0, 2], [2], []] : [[0, 1, 2, 3], [0, 2, 3], [0, 1, 3], [1, 2, 3]]);
       const template = densityTemplates[next(densityTemplates.length)];
         for (const offset of template) {
           const localStep = beat * unit + offset;
@@ -554,6 +627,8 @@ export function describeSightExercise(exercise: SightExercise): string {
     if (within === 0) return `beat ${beat}`;
     if (exercise.subdivision === 8) return `beat ${beat} and`;
     if (exercise.subdivision === 12) return `beat ${beat}, triplet ${within + 1}`;
+    if (exercise.subdivision === 20) return `beat ${beat}, quintuplet ${within + 1}`;
+    if (exercise.subdivision === 28) return `beat ${beat}, septuplet ${within + 1}`;
     return `beat ${beat}, ${['','e','and','a'][within] ?? `subdivision ${within + 1}`}`;
   };
   const starts = sightBarStarts(exercise), meters = sightExerciseMeters(exercise);
@@ -615,6 +690,8 @@ export function scoreSightAttempt(exercise: SightExercise, attempts: SightHit[],
     }
     if (exercise.subdivision === 12) return 'triplets';
     if (exercise.subdivision === 8) return 'eighths';
+    if (exercise.subdivision === 20) return 'quintuplets';
+    if (exercise.subdivision === 28) return 'septuplets';
     return withinBeat % 2 === 0 ? 'eighths' : 'sixteenths';
   };
   for (const target of exercise.hits) {
@@ -692,7 +769,7 @@ export type SightGoal = { level: Level; meter: SightSettings['meter']; bpm: numb
 export type SightReadingCloudData = { attempts: SightAttempt[]; templates: SightCustomTemplate[]; goal?: SightGoal };
 export type SightErrorFocus = SightRhythmFocus | 'syncopation' | 'rests';
 export function sightSupportedRhythms(level: Level, meter: SightSettings['meter']): SightRhythmFocus[] {
-  return ['quarters', 'eighths', ...(level !== 'Beginner' ? ['sixteenths' as const] : []), ...(level === 'Advanced' && sightMeterDenominator(meter) === 4 ? ['triplets' as const] : [])];
+  return ['quarters', 'eighths', ...(level !== 'Beginner' ? ['sixteenths' as const] : []), ...(level === 'Advanced' && sightMeterDenominator(meter) === 4 ? ['triplets' as const, 'quintuplets' as const, 'septuplets' as const] : [])];
 }
 export function sightVarietySummary(history: readonly SightAttempt[]) {
   const recent = history.filter(row => row.classification === 'reading').slice(-100);
@@ -740,6 +817,8 @@ export function createSightErrorDrill(exercise: SightExercise, rated: RatedHit[]
     const within = step % stepsPerBeat;
     if (within === 0) return 'quarters';
     if (exercise.subdivision === 12) return 'triplets';
+    if (exercise.subdivision === 20) return 'quintuplets';
+    if (exercise.subdivision === 28) return 'septuplets';
     if (exercise.subdivision === 8) return 'eighths';
     return within % 2 === 0 ? 'eighths' : 'sixteenths';
   };
@@ -753,7 +832,7 @@ export function createSightErrorDrill(exercise: SightExercise, rated: RatedHit[]
   let focus = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'mixed';
   const recentReadings = history.filter(row => row.classification === 'reading' && row.settings.level === exercise.settings.level && row.settings.meter === exercise.settings.meter).slice(-5);
   if (recentReadings.length >= 2) {
-    const recurrent = (['quarters','eighths','sixteenths','triplets','syncopation','rests'] as const).map(name => {
+    const recurrent = (['quarters','eighths','sixteenths','triplets','quintuplets','septuplets','syncopation','rests'] as const).map(name => {
       const values = recentReadings.flatMap(row => row.fluency?.[name] === undefined ? [] : [row.fluency[name]!]);
       return { name, count: values.length, average: values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 101 };
     }).filter(row => row.count >= 2 && row.average <= 80).sort((a, b) => a.average - b.average)[0];
@@ -780,7 +859,7 @@ export const SIGHT_GOAL_KEY = 'drum-hero:sight-reading-goal:v1';
 export function parseSightGoal(raw: string | null): SightGoal | null {
   try {
     const value = JSON.parse(raw ?? 'null');
-    if (!value || !['Beginner', 'Intermediate', 'Advanced'].includes(value.level) || !['2/4','3/4','4/4','5/4','6/8','7/8','9/8','12/8'].includes(value.meter) || !Number.isInteger(value.bpm) || value.bpm < 40 || value.bpm > 200 || !['mixed', 'quarters', 'eighths', 'sixteenths', 'triplets'].includes(value.focusRhythm) || !Number.isInteger(value.accuracy) || value.accuracy < 50 || value.accuracy > 100 || !Number.isInteger(value.targetReads) || value.targetReads < 1 || value.targetReads > 20) return null;
+    if (!value || !['Beginner', 'Intermediate', 'Advanced'].includes(value.level) || !['2/4','3/4','4/4','5/4','6/8','7/8','9/8','12/8'].includes(value.meter) || !Number.isInteger(value.bpm) || value.bpm < 40 || value.bpm > 200 || !['mixed', 'quarters', 'eighths', 'sixteenths', 'triplets', 'quintuplets', 'septuplets'].includes(value.focusRhythm) || !Number.isInteger(value.accuracy) || value.accuracy < 50 || value.accuracy > 100 || !Number.isInteger(value.targetReads) || value.targetReads < 1 || value.targetReads > 20) return null;
     if (!sightMeters(value.level).includes(value.meter) || normalizeSightSettings({ ...DEFAULT_SIGHT_SETTINGS, ...value }).focusRhythm !== value.focusRhythm) return null;
     return value as SightGoal;
   } catch { return null; }
@@ -801,17 +880,26 @@ export function sightReviewIntervalDays(rows: readonly SightAttempt[]): number {
   if (confidenceMismatch >= 20) days = Math.max(1, Math.floor(days / 2));
   return days;
 }
-export function recommendSightSettings(history: SightAttempt[], settings: SightSettings, source?: SightAttempt['source'], now = Date.now()): { settings: SightSettings; reason: string } | null {
-  const dueReviews = new Map<string, { settings: SightSettings; rows: SightAttempt[]; last: number }>();
+export type SightDueReview = { settings: SightSettings; source: SightInput; lastPlayedAt: string; averageAccuracy: number; intervalDays: number };
+export function dueSightReviews(history: SightAttempt[], source?: SightInput, now = Date.now()): SightDueReview[] {
+  const dueReviews = new Map<string, { settings: SightSettings; source: SightInput; rows: SightAttempt[] }>();
   for (const row of history.filter(item => item.classification === 'reading' && (!source || item.source === source))) {
     const key = `${row.settings.level}|${row.settings.bpm}|${row.settings.meter}|${row.settings.focusRhythm}|${row.source}`;
-    const group = dueReviews.get(key) ?? { settings: row.settings, rows: [], last: 0 };
-    group.rows.push(row); group.last = Date.parse(row.playedAt); dueReviews.set(key, group);
+    const group = dueReviews.get(key) ?? { settings: row.settings, source: row.source, rows: [] };
+    group.rows.push(row); dueReviews.set(key, group);
   }
-  const overdue = [...dueReviews.values()].map(group => ({ ...group, average: group.rows.slice(-3).reduce((sum, row) => sum + row.accuracy, 0) / Math.min(group.rows.length, 3), interval: sightReviewIntervalDays(group.rows) }))
-    .filter(group => now - group.last >= group.interval * 24 * 60 * 60 * 1000)
-    .sort((a, b) => a.average - b.average || a.last - b.last)[0];
-  if (overdue) return { settings: normalizeSightSettings({ ...overdue.settings, bars: 2, style: 'varied', density: 'light' }), reason: `Spaced review: ${overdue.settings.level} ${overdue.settings.meter} ${overdue.settings.focusRhythm} is due after ${overdue.interval} day${overdue.interval === 1 ? '' : 's'} at ${overdue.settings.bpm} BPM on ${overdue.rows.at(-1)?.source}; recent accuracy was ${Math.round(overdue.average)}%.` };
+  return [...dueReviews.values()].map(group => {
+    const rows = [...group.rows].sort((a, b) => a.playedAt.localeCompare(b.playedAt));
+    const recent = rows.slice(-3);
+    return { settings: group.settings, source: group.source, lastPlayedAt: rows.at(-1)!.playedAt,
+      averageAccuracy: recent.reduce((sum, row) => sum + row.accuracy, 0) / recent.length,
+      intervalDays: sightReviewIntervalDays(rows) };
+  }).filter(group => now - Date.parse(group.lastPlayedAt) >= group.intervalDays * 24 * 60 * 60 * 1000)
+    .sort((a, b) => a.averageAccuracy - b.averageAccuracy || Date.parse(a.lastPlayedAt) - Date.parse(b.lastPlayedAt));
+}
+export function recommendSightSettings(history: SightAttempt[], settings: SightSettings, source?: SightAttempt['source'], now = Date.now()): { settings: SightSettings; reason: string } | null {
+  const overdue = dueSightReviews(history, source, now)[0];
+  if (overdue) return { settings: normalizeSightSettings({ ...overdue.settings, bars: 2, style: 'varied', density: 'light' }), reason: `Spaced review: ${overdue.settings.level} ${overdue.settings.meter} ${overdue.settings.focusRhythm} is due after ${overdue.intervalDays} day${overdue.intervalDays === 1 ? '' : 's'} at ${overdue.settings.bpm} BPM on ${overdue.source}; recent accuracy was ${Math.round(overdue.averageAccuracy)}%.` };
   const recent = history.filter(row => row.classification === 'reading' && row.settings.level === settings.level && row.settings.bpm === settings.bpm && row.settings.bars === settings.bars && row.settings.meter === settings.meter && row.settings.triplets === settings.triplets && row.settings.snareOnly === settings.snareOnly && row.settings.focusRhythm === settings.focusRhythm && row.settings.focusVoice === settings.focusVoice && row.settings.style === settings.style && (!source || row.source === source)).slice(-3);
   if (recent.length < 3) return null;
   const average = Math.round(recent.reduce((sum, row) => sum + row.accuracy, 0) / recent.length);
@@ -820,9 +908,14 @@ export function recommendSightSettings(history: SightAttempt[], settings: SightS
     ? { settings: normalizeSightSettings({ ...settings, focusRhythm: 'eighths' }), reason: `Your last three first readings averaged ${average}%; try a denser rhythm next.` }
     : { settings: normalizeSightSettings({ ...settings, level: 'Intermediate' }), reason: `Your last three first readings averaged ${average}%; try the next level.` };
   if (average >= 88 && settings.level === 'Intermediate') return { settings: normalizeSightSettings({ ...settings, level: 'Advanced' }), reason: `Your last three first readings averaged ${average}%; try the next level.` };
-  if (average >= 88 && settings.level === 'Advanced' && sightMeterDenominator(settings.meter) === 4 && settings.focusRhythm !== 'triplets') return { settings: normalizeSightSettings({ ...settings, focusRhythm: 'triplets' }), reason: `Your last three first readings averaged ${average}%; add triplets for a denser challenge.` };
+  if (average >= 88 && settings.level === 'Advanced' && sightMeterDenominator(settings.meter) === 4) {
+    const rhythmOrder: SightRhythmFocus[] = ['quarters', 'eighths', 'sixteenths', 'triplets', 'quintuplets', 'septuplets'];
+    const currentIndex = rhythmOrder.indexOf(settings.focusRhythm);
+    const nextRhythm = currentIndex < 0 ? 'triplets' : rhythmOrder[currentIndex + 1];
+    if (nextRhythm) return { settings: normalizeSightSettings({ ...settings, focusRhythm: nextRhythm }), reason: `Your last three first readings averaged ${average}%; try ${nextRhythm} for a denser challenge.` };
+  }
   if (average < 65) {
-    const simplerRhythm: SightRhythmFocus | null = settings.focusRhythm === 'mixed' ? settings.level === 'Beginner' ? 'quarters' : 'eighths' : ['sixteenths', 'triplets'].includes(settings.focusRhythm) ? 'eighths' : settings.focusRhythm === 'eighths' ? 'quarters' : null;
+    const simplerRhythm: SightRhythmFocus | null = settings.focusRhythm === 'mixed' ? settings.level === 'Beginner' ? 'quarters' : 'eighths' : ['sixteenths', 'triplets', 'quintuplets', 'septuplets'].includes(settings.focusRhythm) ? 'eighths' : settings.focusRhythm === 'eighths' ? 'quarters' : null;
     if (simplerRhythm && simplerRhythm !== settings.focusRhythm) return { settings: normalizeSightSettings({ ...settings, focusRhythm: simplerRhythm }), reason: `Your last three first readings averaged ${average}%; simplify the rhythm before raising tempo.` };
     if (settings.bpm > 40) return { settings: normalizeSightSettings({ ...settings, bpm: Math.max(40, settings.bpm - 5) }), reason: `Your last three first readings averaged ${average}%; a slower tempo may help.` };
   }
@@ -833,9 +926,9 @@ export function parseSightHistory(raw: string | null): SightAttempt[] {
     const data = JSON.parse(raw ?? 'null');
     if (data?.version !== 1 || !Array.isArray(data.attempts)) return [];
     return data.attempts.filter((item: SightAttempt) => {
-    if (!item || typeof item.id !== 'string' || item.id.length > 100 || typeof item.playedAt !== 'string' || !Number.isFinite(Date.parse(item.playedAt)) || ![1, 2, 3, 4, 5, 6].includes(item.version) || !Number.isInteger(item.seed) || item.seed < 0 || item.seed > 0xffffffff || !item.settings || !['keyboard','touch','midi','audio-voices'].includes(item.source) || typeof item.inputProfile !== 'string' || item.inputProfile.length > 200 || !['reading','practice','assisted'].includes(item.classification) || (item.targetPlayback !== undefined && typeof item.targetPlayback !== 'boolean') || (item.targetPlayback === true && item.classification !== 'assisted') || ![item.score,item.accuracy].every(n => Number.isFinite(n) && n >= 0 && n <= 100) || (item.dynamicAccuracy !== undefined && !(item.dynamicAccuracy === null || Number.isInteger(item.dynamicAccuracy) && item.dynamicAccuracy >= 0 && item.dynamicAccuracy <= 100)) || (item.rudimentAccuracy !== undefined && !(item.rudimentAccuracy === null || Number.isInteger(item.rudimentAccuracy) && item.rudimentAccuracy >= 0 && item.rudimentAccuracy <= 100)) || (item.contextErrors !== undefined && (!Array.isArray(item.contextErrors) || item.contextErrors.length > 5 || item.contextErrors.some(row => !row || !['after-rest','barline-entry','group-entry','offbeat','voice-change'].includes(row.context) || !Number.isInteger(row.count) || row.count < 0 || row.count > 100000))) || !(item.meanOffsetMs === null || (Number.isFinite(item.meanOffsetMs) && Math.abs(item.meanOffsetMs) <= 100)) || (item.timingSpreadMs !== undefined && !(item.timingSpreadMs === null || Number.isFinite(item.timingSpreadMs) && item.timingSpreadMs >= 0 && item.timingSpreadMs <= 100)) || (item.pulseRecovery !== undefined && !(item.pulseRecovery === null || Number.isInteger(item.pulseRecovery) && item.pulseRecovery >= 0 && item.pulseRecovery <= 100)) || (item.confidence !== undefined && !(item.confidence === null || Number.isInteger(item.confidence) && item.confidence >= 1 && item.confidence <= 5)) || (item.inputCalibrated !== undefined && typeof item.inputCalibrated !== 'boolean') || (item.inputCalibrationAt !== undefined && !(item.inputCalibrationAt === null || typeof item.inputCalibrationAt === 'string' && Number.isFinite(Date.parse(item.inputCalibrationAt)))) || (item.inputCalibrationSpreadMs !== undefined && !(item.inputCalibrationSpreadMs === null || Number.isFinite(item.inputCalibrationSpreadMs) && item.inputCalibrationSpreadMs >= 0 && item.inputCalibrationSpreadMs <= 240)) || (item.inputTimingCorrectionMs !== undefined && (!Number.isFinite(item.inputTimingCorrectionMs) || Math.abs(item.inputTimingCorrectionMs) > 250)) || (item.earlyHits !== undefined && (!Number.isInteger(item.earlyHits) || item.earlyHits < 0 || item.earlyHits > 100000)) || (item.lateHits !== undefined && (!Number.isInteger(item.lateHits) || item.lateHits < 0 || item.lateHits > 100000)) || (item.fingerprint !== undefined && (typeof item.fingerprint !== 'string' || item.fingerprint.length > 20000)) || ![item.misses,item.extras].every(n => Number.isInteger(n) && n >= 0 && n <= 100000) || (item.fluency !== undefined && (!item.fluency || typeof item.fluency !== 'object' || Object.entries(item.fluency).some(([key, value]) => !['quarters','eighths','sixteenths','triplets','syncopation','rests'].includes(key) || !Number.isInteger(value) || value < 0 || value > 100))) || (item.voiceScores !== undefined && (!item.voiceScores || typeof item.voiceScores !== 'object' || Object.entries(item.voiceScores).some(([key, value]) => !SIGHT_VOICES.includes(key as Instrument) || typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100))) || (item.sourceLabel !== undefined && (typeof item.sourceLabel !== 'string' || item.sourceLabel.length > 160)) || (item.previewSeconds !== undefined && ![0,5,10].includes(item.previewSeconds)) || (item.countInBars !== undefined && ![0,1,2].includes(item.countInBars)) || (item.assignmentTitle !== undefined && (typeof item.assignmentTitle !== 'string' || item.assignmentTitle.length > 80)) || (item.assignmentDueDate !== undefined && (typeof item.assignmentDueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.assignmentDueDate))) || (item.assignmentMinimumAccuracy !== undefined && (!Number.isInteger(item.assignmentMinimumAccuracy) || item.assignmentMinimumAccuracy < 50 || item.assignmentMinimumAccuracy > 100))) return false;
+    if (!item || typeof item.id !== 'string' || item.id.length > 100 || typeof item.playedAt !== 'string' || !Number.isFinite(Date.parse(item.playedAt)) || ![1, 2, 3, 4, 5, 6, 7, 8].includes(item.version) || !Number.isInteger(item.seed) || item.seed < 0 || item.seed > 0xffffffff || !item.settings || !['keyboard','touch','midi','audio-voices'].includes(item.source) || typeof item.inputProfile !== 'string' || item.inputProfile.length > 200 || !['reading','practice','assisted'].includes(item.classification) || (item.targetPlayback !== undefined && typeof item.targetPlayback !== 'boolean') || (item.targetPlayback === true && item.classification !== 'assisted') || ![item.score,item.accuracy].every(n => Number.isFinite(n) && n >= 0 && n <= 100) || (item.dynamicAccuracy !== undefined && !(item.dynamicAccuracy === null || Number.isInteger(item.dynamicAccuracy) && item.dynamicAccuracy >= 0 && item.dynamicAccuracy <= 100)) || (item.rudimentAccuracy !== undefined && !(item.rudimentAccuracy === null || Number.isInteger(item.rudimentAccuracy) && item.rudimentAccuracy >= 0 && item.rudimentAccuracy <= 100)) || (item.contextErrors !== undefined && (!Array.isArray(item.contextErrors) || item.contextErrors.length > 5 || item.contextErrors.some(row => !row || !['after-rest','barline-entry','group-entry','offbeat','voice-change'].includes(row.context) || !Number.isInteger(row.count) || row.count < 0 || row.count > 100000))) || !(item.meanOffsetMs === null || (Number.isFinite(item.meanOffsetMs) && Math.abs(item.meanOffsetMs) <= 100)) || (item.timingSpreadMs !== undefined && !(item.timingSpreadMs === null || Number.isFinite(item.timingSpreadMs) && item.timingSpreadMs >= 0 && item.timingSpreadMs <= 100)) || (item.pulseRecovery !== undefined && !(item.pulseRecovery === null || Number.isInteger(item.pulseRecovery) && item.pulseRecovery >= 0 && item.pulseRecovery <= 100)) || (item.confidence !== undefined && !(item.confidence === null || Number.isInteger(item.confidence) && item.confidence >= 1 && item.confidence <= 5)) || (item.inputCalibrated !== undefined && typeof item.inputCalibrated !== 'boolean') || (item.inputCalibrationAt !== undefined && !(item.inputCalibrationAt === null || typeof item.inputCalibrationAt === 'string' && Number.isFinite(Date.parse(item.inputCalibrationAt)))) || (item.inputCalibrationSpreadMs !== undefined && !(item.inputCalibrationSpreadMs === null || Number.isFinite(item.inputCalibrationSpreadMs) && item.inputCalibrationSpreadMs >= 0 && item.inputCalibrationSpreadMs <= 240)) || (item.inputTimingCorrectionMs !== undefined && (!Number.isFinite(item.inputTimingCorrectionMs) || Math.abs(item.inputTimingCorrectionMs) > 250)) || (item.earlyHits !== undefined && (!Number.isInteger(item.earlyHits) || item.earlyHits < 0 || item.earlyHits > 100000)) || (item.lateHits !== undefined && (!Number.isInteger(item.lateHits) || item.lateHits < 0 || item.lateHits > 100000)) || (item.fingerprint !== undefined && (typeof item.fingerprint !== 'string' || item.fingerprint.length > 20000)) || ![item.misses,item.extras].every(n => Number.isInteger(n) && n >= 0 && n <= 100000) || (item.fluency !== undefined && (!item.fluency || typeof item.fluency !== 'object' || Object.entries(item.fluency).some(([key, value]) => !['quarters','eighths','sixteenths','triplets','quintuplets','septuplets','syncopation','rests'].includes(key) || !Number.isInteger(value) || value < 0 || value > 100))) || (item.voiceScores !== undefined && (!item.voiceScores || typeof item.voiceScores !== 'object' || Object.entries(item.voiceScores).some(([key, value]) => !SIGHT_VOICES.includes(key as Instrument) || typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100))) || (item.sourceLabel !== undefined && (typeof item.sourceLabel !== 'string' || item.sourceLabel.length > 160)) || (item.previewSeconds !== undefined && ![0,5,10].includes(item.previewSeconds)) || (item.countInBars !== undefined && ![0,1,2].includes(item.countInBars)) || (item.assignmentTitle !== undefined && (typeof item.assignmentTitle !== 'string' || item.assignmentTitle.length > 80)) || (item.assignmentDueDate !== undefined && (typeof item.assignmentDueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.assignmentDueDate))) || (item.assignmentMinimumAccuracy !== undefined && (!Number.isInteger(item.assignmentMinimumAccuracy) || item.assignmentMinimumAccuracy < 50 || item.assignmentMinimumAccuracy > 100))) return false;
       const normalized = normalizeSightSettings(item.settings);
-      return Object.keys(item.settings).every(key => key in normalized) && Object.entries(normalized).every(([key, value]) => item.settings[key as keyof SightSettings] === value || item.settings[key as keyof SightSettings] === undefined && (value === DEFAULT_SIGHT_SETTINGS[key as keyof SightSettings] || key === 'rudimentFocus' && value === null)) && (!normalized.mixedMeters || item.version >= 2) && (!normalized.articulationFocus || item.version >= 3) && (!normalized.dynamicsFocus || item.version >= 4) && (!normalized.rudimentFocus || item.version >= 5) && (!normalized.mixedSubdivisions || item.version >= 6) && (normalized.dynamicsFocus || item.version < 4 || item.dynamicAccuracy === undefined) && (normalized.rudimentFocus || item.version < 5 || item.rudimentAccuracy === undefined);
+      return Object.keys(item.settings).every(key => key in normalized) && Object.entries(normalized).every(([key, value]) => item.settings[key as keyof SightSettings] === value || item.settings[key as keyof SightSettings] === undefined && (value === DEFAULT_SIGHT_SETTINGS[key as keyof SightSettings] || key === 'rudimentFocus' && value === null)) && (!normalized.mixedMeters || item.version >= 2) && (!normalized.articulationFocus || item.version >= 3) && (!normalized.dynamicsFocus || item.version >= 4) && (!normalized.rudimentFocus || item.version >= 5) && (!normalized.mixedSubdivisions || item.version >= 6) && (normalized.focusRhythm !== 'quintuplets' || item.version === 7) && (normalized.focusRhythm !== 'septuplets' || item.version === 8) && (item.version !== 7 || normalized.focusRhythm === 'quintuplets') && (item.version !== 8 || normalized.focusRhythm === 'septuplets') && (normalized.dynamicsFocus || item.version < 4 || item.dynamicAccuracy === undefined) && (normalized.rudimentFocus || item.version < 5 || item.rudimentAccuracy === undefined);
     }).map((row: SightAttempt) => ({ ...row, settings: normalizeSightSettings(row.settings) })).slice(-100);
   } catch { return []; }
 }

@@ -1,9 +1,9 @@
 import { mappedSeconds } from "./song-builder-tools";
-import { SONG_INSTRUMENTS, type Groove, type MidiArticulation, type SongHitArticulation, type SongInstrument } from "./types";
+import { SONG_INSTRUMENTS, type Groove, type MidiArticulation, type SongHitArticulation, type SongHitCondition, type SongInstrument } from "./types";
 import type { DrumPart, DrumSong, SongArrangementAutomationPoint, SongClip, SongClipOverrides, SongFeel, SongPlaybackFeel, SongRehearsalCue, SongSection, SongSectionAutomation } from "./song-library";
 import type { DrumMixSettings } from "./audio";
 
-export type ArrangedHit = { beat: number; fraction: number; instrument: SongInstrument; accent: boolean; velocity: number; ghost: boolean; step: number; sourceSubdivision?: number; sourcePartId?: string; articulation?: SongHitArticulation; notationCue?: MidiArticulation; sticking?: "R" | "L"; diffStatus?: "added" | "removed" | "changed" };
+export type ArrangedHit = { beat: number; fraction: number; instrument: SongInstrument; accent: boolean; velocity: number; ghost: boolean; step: number; sourceSubdivision?: number; sourcePartId?: string; articulation?: SongHitArticulation; notationCue?: MidiArticulation; sticking?: "R" | "L"; probability?: number; condition?: SongHitCondition; ratchetIndex?: number; ratchetCount?: number; diffStatus?: "added" | "removed" | "changed" };
 export type ArrangementBar = {
   index: number;
   number: number;
@@ -47,7 +47,7 @@ export type ArrangementBar = {
 
 export const BUILDER_VOICES: SongInstrument[] = SONG_INSTRUMENTS;
 export const VOICE_LABEL: Record<SongInstrument, string> = Object.fromEntries([
-  ["kick","Kick"],["snare","Snare"],["hihat","Hi-hat"],["openhat","Open hi-hat"],["ride","Ride"],["rimshot","Rimshot"],["tom","Tom"],["crash","Crash"],["cowbell","Cowbell"],["shaker","Shaker"],["tambourine","Tambourine"],
+  ["kick","Kick"],["snare","Snare"],["hihat","Hi-hat"],["openhat","Open hi-hat"],["ride","Ride"],["rimshot","Rimshot"],["tomHigh","High tom"],["tom","Tom"],["tomLow","Low tom"],["crash","Crash"],["cowbell","Cowbell"],["shaker","Shaker"],["tambourine","Tambourine"],
   ...Array.from({length:8},(_,index)=>[`custom${index+1}`,`Custom lane ${index+1}`])
 ]) as Record<SongInstrument,string>;
 export function songVoiceLabel(song: Pick<DrumSong, "voiceLabels"> | undefined, voice: SongInstrument) { return song?.voiceLabels?.[voice]?.trim() || VOICE_LABEL[voice]; }
@@ -265,6 +265,28 @@ export function humanizeArrangementBars(bars: ArrangementBar[], amount: number, 
   }));
 }
 
+export function songHitPassesRepeatCondition(condition: SongHitCondition | undefined, repeatIndex: number, repeats: number) {
+  const pass = repeatIndex + 1;
+  if (!condition || condition === "always") return true;
+  if (condition === "first-repeat") return pass === 1;
+  if (condition === "last-repeat") return pass === repeats;
+  if (condition === "odd-repeats") return pass % 2 === 1;
+  if (condition === "even-repeats" || condition === "every-2") return pass % 2 === 0;
+  if (condition === "every-3") return pass % 3 === 0;
+  if (condition === "every-4") return pass % 4 === 0;
+  return true;
+}
+
+export function songHitPassesProbability(probability: number | undefined, key: string) {
+  const threshold = Math.max(0, Math.min(100, probability ?? 100));
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < key.length; index += 1) hash = Math.imul(hash ^ key.charCodeAt(index), 0x01000193);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  const roll = ((hash ^ (hash >>> 16)) >>> 0) / 0x1_0000_0000 * 100;
+  return roll < threshold;
+}
+
 function expandEndingGroups(sections: SongSection[]) {
   const expanded: Array<{ section: SongSection; repeat: number; endingPass?: 1 | 2 }> = [];
   for (let index = 0; index < sections.length;) {
@@ -355,8 +377,15 @@ export function buildArrangementBars(song: DrumSong, sectionId?: string): Arrang
                 const beat = hit.step * 4 / layer.subdivision;
                 const localBeat = beat - startBeat;
                 if (localBeat < -0.00001 || localBeat >= layerRemaining - 0.00001) return [];
+                if (!songHitPassesRepeatCondition(hit.condition, clipRepeat, repeats)) return [];
+                const probability = Math.max(0, Math.min(100, hit.probability ?? 100));
+                if (!songHitPassesProbability(probability, `${song.id}:${section.id}:${sectionRepeat}:${clip.id}:${clipRepeat}:${layer.id}:${barIndex}:${hit.step}:${hit.instrument}`)) return [];
                 const performanceBeat = Math.max(0, Math.min(layerRemaining - 0.001, localBeat + (hit.timingOffsetMs ?? 0) * bpm / 60000));
-                return [{ beat: performanceBeat, fraction: performanceBeat / (pickup ? layerRemaining : measureLength), instrument: hit.instrument, accent: hit.accent === true, velocity: hit.ghost ? Math.min(hit.velocity ?? 86, 42) : hit.velocity ?? (hit.accent ? 118 : 86), ghost: hit.ghost === true, step: hit.step, sourceSubdivision: layer.subdivision, sourcePartId: layer.id, articulation: hit.articulation, sticking: hit.sticking }];
+                const ratchetCount = hit.ratchet ?? 1;
+                const spacing = 4 / layer.subdivision / ratchetCount;
+                return Array.from({ length: ratchetCount }, (_, ratchetIndex) => performanceBeat + spacing * ratchetIndex)
+                  .filter(ratchetBeat => ratchetBeat < layerRemaining - 0.00001)
+                  .map((ratchetBeat, ratchetIndex): ArrangedHit => ({ beat: ratchetBeat, fraction: ratchetBeat / (pickup ? layerRemaining : measureLength), instrument: hit.instrument, accent: hit.accent === true && ratchetIndex === 0, velocity: hit.ghost ? Math.min(hit.velocity ?? 86, 42) : hit.velocity ?? (hit.accent ? 118 : 86), ghost: hit.ghost === true, step: hit.step, sourceSubdivision: layer.subdivision, sourcePartId: layer.id, articulation: hit.articulation, sticking: hit.sticking, probability, condition: hit.condition, ratchetIndex, ratchetCount }));
               });
             });
             const measureCues = (section.rehearsalCues?.filter(cue => cue.measure === repeatBarCursor + 1) ?? []).sort((a,b)=>(a.beat??0)-(b.beat??0));
@@ -377,7 +406,7 @@ export function buildArrangementBars(song: DrumSong, sectionId?: string): Arrang
               automation: section.automation,
               voiceLabels: song.voiceLabels,
               endingPass: entry.endingPass,
-              marker: repeatBarCursor === 0 ? section.marker : undefined,
+              marker: repeatBarCursor === 0 ? [section.marker, section.vampUntilCue ? "Vamp · continue on cue" : undefined, section.liveJumpTargetId ? `Live jump → ${song.sections.find(target => target.id === section.liveJumpTargetId)?.name ?? "section"}` : undefined].filter(Boolean).join(" · ") || undefined : undefined,
               clipId: clip.id,
               clipRepeat: clipRepeat + 1,
               clipRepeats: repeats,

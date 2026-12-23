@@ -13,6 +13,8 @@ final class SightReadingController: ObservableObject {
     @Published var countInBar = 1
     @Published var countInBeat = 1
     @Published var countInSyllable = "1"
+    @Published var hapticCueIndex = 0
+    @Published var hapticCueAccent = false
     @Published var reviewCursorBeat: Double?
     @Published var originalExerciseForDrill: SightExercise?
     @Published var result: PracticeResult?
@@ -31,6 +33,7 @@ final class SightReadingController: ObservableObject {
     @Published var inputTimingCorrectionMs: Int?
     @Published var assignment: SightAssignment?
     @Published var assignmentFeedback = ""
+    @Published var importedTeacherReport: [SightTeacherReportLine]?
     @Published var message = "Ready"
     @Published var classification = "reading"
     @Published var liveHitMessage = ""
@@ -118,11 +121,15 @@ final class SightReadingController: ObservableObject {
         result = nil; confidenceRecorded = true; rated = []; performedHits = []; phase = .setup
         message = "Session exercise \(sessionIndex) of \(sessionTotal). Start when ready."
     }
-    func createAssignmentCode(settings: SightSettings, title: String, dueDate: String, minimumAccuracy: Int) -> String? {
-        if exercise == nil || exercise?.settings != settings.normalized { fresh(settings) }
+    func createAssignmentCode(settings: SightSettings, title: String, dueDate: String, minimumAccuracy: Int, sourcePattern: PracticePattern? = nil, sourceTemplate: SightCustomTemplate? = nil) -> String? {
+        let expectedSourceLabel = sourcePattern?.name ?? sourceTemplate?.name
+        let keepsLoadedSnapshot = assignment?.exercise != nil && assignment?.exercise?.fingerprint == exercise?.fingerprint
+        if exercise == nil || exercise?.settings != settings.normalized || (!keepsLoadedSnapshot && exercise?.sourceLabel != expectedSourceLabel) {
+            fresh(settings, sourcePattern: sourcePattern, sourceTemplate: sourceTemplate)
+        }
         guard let exercise, (50...100).contains(minimumAccuracy) else { return nil }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = SightAssignment(seed: exercise.seed, settings: exercise.settings, title: String((trimmedTitle.isEmpty ? "Reading assignment" : trimmedTitle).prefix(80)), dueDate: dueDate.isEmpty ? nil : dueDate, minimumAccuracy: minimumAccuracy)
+        let value = SightAssignment(version: 2, seed: exercise.seed, settings: exercise.settings, title: String((trimmedTitle.isEmpty ? "Reading assignment" : trimmedTitle).prefix(80)), dueDate: dueDate.isEmpty ? nil : dueDate, minimumAccuracy: minimumAccuracy, exercise: exercise)
         guard value.valid, let data = try? JSONEncoder().encode(value) else { message = "Check the assignment title, due date, and target accuracy."; return nil }
         assignment = value
         return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -132,13 +139,14 @@ final class SightReadingController: ObservableObject {
         if trimmed.hasPrefix("DH-SUB1:") {
             guard let data = Self.decodeBase64URL(String(trimmed.dropFirst(8))), let submission = try? JSONDecoder().decode(SightSubmission.self, from: data), submission.valid else { assignmentFeedback = "Student result code is invalid."; return nil }
             let target = submission.minimumAccuracy.map { submission.accuracy >= $0 ? "target met" : "target not met" } ?? "result received"
-            assignmentFeedback = "\(submission.title ?? "Student assignment") · \(submission.accuracy)% accuracy · \(submission.score) score · \(target) · \(submission.classification) · \(submission.level) \(submission.meter) at \(submission.bpm) BPM."
+            importedTeacherReport = submission.report
+            assignmentFeedback = "\(submission.title ?? "Student assignment") · \(submission.accuracy)% accuracy · \(submission.score) score · \(target) · \(submission.classification) · \(submission.level) \(submission.meter) \(submission.rhythm ?? "mixed") at \(submission.bpm) BPM.\(submission.report == nil ? "" : " Opt-in per-bar report included.")"
             message = assignmentFeedback; return nil
         }
         if trimmed.hasPrefix("DH-SA1:") {
             guard let data = Self.decodeBase64URL(String(trimmed.dropFirst(7))), let value = try? JSONDecoder().decode(SightAssignment.self, from: data), value.valid else { return nil }
             let normalized = value.settings.normalized
-            stop(); assignment = value; assignmentFeedback = ""; exercise = SightExercise.generate(normalized, seed: value.seed); attempted = false; assisted = false
+            stop(); assignment = value; assignmentFeedback = ""; importedTeacherReport = nil; exercise = value.exercise ?? SightExercise.generate(normalized, seed: value.seed); attempted = false; assisted = false
             originalExerciseForDrill = nil; result = nil; rated = []; phase = .setup; message = "\(value.title) loaded. Preview it before you start."; return normalized
         }
         let parts = trimmed.replacingOccurrences(of: "DH-SR1:", with: "").split(separator: ".", maxSplits: 1)
@@ -154,9 +162,9 @@ final class SightReadingController: ObservableObject {
         while value.count % 4 != 0 { value.append("=") }
         return Data(base64Encoded: value)
     }
-    func submissionCode() -> String? {
+    func submissionCode(includeTeacherReport: Bool = false) -> String? {
         guard let exercise, let result else { return nil }
-        let value = SightSubmission(title: assignment?.title, dueDate: assignment?.dueDate, minimumAccuracy: assignment?.minimumAccuracy, meter: exercise.settings.mixedMeters ? exercise.meters.joined(separator: " → ") : exercise.settings.meter, level: exercise.settings.level.rawValue, bpm: exercise.settings.bpm, accuracy: result.accuracy, score: result.score, classification: classification)
+        let value = SightSubmission(version: includeTeacherReport ? 2 : 1, title: assignment?.title, dueDate: assignment?.dueDate, minimumAccuracy: assignment?.minimumAccuracy, meter: exercise.settings.mixedMeters ? exercise.meters.joined(separator: " → ") : exercise.settings.meter, level: exercise.settings.level.rawValue, rhythm: exercise.settings.focusRhythm, bpm: exercise.settings.bpm, accuracy: result.accuracy, score: result.score, classification: classification, report: includeTeacherReport ? SightTeacherReport.make(exercise: exercise, rated: rated) : nil)
         guard let data = try? JSONEncoder().encode(value) else { return nil }
         return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
@@ -230,7 +238,8 @@ final class SightReadingController: ObservableObject {
                         let beatPosition = Double(tickIndex) / Double(activeDivisions)
                         let accentBeats = SightSettings.groupStarts(meter)
                         let accent = accentBeats.contains { abs($0 - beatPosition) < 0.001 }
-                        self.audio.playSightClick(sightClickVoice, accent: groupedClickAccents && accent); lastClick = click
+                        self.audio.playSightClick(sightClickVoice, accent: groupedClickAccents && accent)
+                        self.hapticCueAccent = accent; self.hapticCueIndex += 1; lastClick = click
                         let syllables = activeDivisions == 4 ? ["", "e", "&", "a"] : activeDivisions == 2 ? ["", "&"] : [""]
                         if countIn { self.countInSyllable = "\(tickIndex / activeDivisions + 1)\(syllables[tickIndex % activeDivisions])" }
                         if countIn && spokenCountIn && tickIndex == 0 {
@@ -461,10 +470,15 @@ final class SightReadingController: ObservableObject {
         else if average >= 88 && settings.level == .beginner && settings.focusRhythm != "eighths" { next.focusRhythm = "eighths" }
         else if average >= 88 && settings.level == .beginner { next.level = .intermediate }
         else if average >= 88 && settings.level == .intermediate { next.level = .advanced }
-        else if average >= 88 && settings.level == .advanced && settings.meter != "7/8" && settings.focusRhythm != "triplets" { next.focusRhythm = "triplets" }
+        else if average >= 88 && settings.level == .advanced && SightSettings.denominator(settings.meter) == 4 && settings.focusRhythm != "septuplets" {
+            let rhythmOrder = ["quarters", "eighths", "sixteenths", "triplets", "quintuplets", "septuplets"]
+            if settings.focusRhythm == "mixed" { next.focusRhythm = "triplets" }
+            else if let index = rhythmOrder.firstIndex(of: settings.focusRhythm), index + 1 < rhythmOrder.count { next.focusRhythm = rhythmOrder[index + 1] }
+            else { return nil }
+        }
         else if average < 65 {
             if settings.focusRhythm == "mixed" { next.focusRhythm = settings.level == .beginner ? "quarters" : "eighths" }
-            else if ["sixteenths", "triplets"].contains(settings.focusRhythm) { next.focusRhythm = "eighths" }
+            else if ["sixteenths", "triplets", "quintuplets", "septuplets"].contains(settings.focusRhythm) { next.focusRhythm = "eighths" }
             else if settings.focusRhythm == "eighths" { next.focusRhythm = "quarters" }
             else if settings.bpm > 40 { next.bpm = max(40, settings.bpm - 5) }
             else { return nil }
@@ -500,6 +514,13 @@ struct SightReadingView: View {
     @State private var templateName = "My reading phrase"
     @State private var templateBars = 1
     @State private var templateStatus = ""
+    @State private var templateMixedGrid = false
+    @State private var templateBeatGrid: [Int] = []
+    @State private var templateDraft: [PatternHit] = []
+    @State private var templateAccent = false
+    @State private var dynamicIntent = "normal"
+    @AppStorage("drumHero.sightReading.haptics") private var hapticCues = false
+    @State private var includeTeacherReport = false
     @State private var showSticking = false
     @State private var selectedRudimentHand = "R"
     @State private var hideCursorDuringPlay = false
@@ -526,6 +547,8 @@ struct SightReadingView: View {
     @State private var phrasePackCode = ""
     @State private var phrasePackInput = ""
     @State private var printableURL: URL?
+    @State private var midiExportURL: URL?
+    @State private var musicXmlExportURL: URL?
     @State private var selectedMidiSourceID = ""
     @State private var sessionLength = 5
     @State private var reviewSpeed = 1.0
@@ -595,6 +618,42 @@ struct SightReadingView: View {
             templateStatus = "Saved \(template.bars ?? 1) measures as \(template.name). It can now be reused as a reading phrase."
         } catch { templateStatus = "Could not save this phrase template." }
     }
+    private var authoredBeatCount: Int { Int(SightSettings.beatsPerBar(settings.meter).rounded()) * templateBars }
+    private func authoredGrid(_ beat: Int) -> Int { templateBeatGrid.indices.contains(beat) ? templateBeatGrid[beat] : 16 }
+    private func setAuthoredGrid(_ grid: Int, at beat: Int) {
+        var rows = templateBeatGrid
+        if rows.count < authoredBeatCount { rows += Array(repeating: 16, count: authoredBeatCount - rows.count) }
+        guard rows.indices.contains(beat), [8, 12, 16].contains(grid) else { return }
+        rows[beat] = grid; templateBeatGrid = rows
+        let allowed = Set((0..<authoredBeatCount).flatMap { index in let value = rows[index]; return (0..<(value / 4)).map { index * 12 + $0 * (12 / (value / 4)) } })
+        templateDraft.removeAll { !allowed.contains($0.step) }
+    }
+    private func toggleAuthoredNote(beat: Int, slot: Int, voice: DrumVoice) {
+        let grid = authoredGrid(beat), step = beat * 12 + slot * (12 / (grid / 4))
+        if let index = templateDraft.firstIndex(where: { $0.step == step && $0.instrument == voice }) { templateDraft.remove(at: index) }
+        else {
+            guard templateDraft.filter({ $0.step == step }).count < 3 else { templateStatus = "A grid position can contain at most three simultaneous drum hits."; return }
+            templateDraft.append(PatternHit(step: step, instrument: voice, accent: templateAccent))
+        }
+    }
+    @MainActor private func saveAuthoredTemplate() {
+        guard settings.level == .advanced, SightSettings.denominator(settings.meter) == 4, !templateDraft.isEmpty else {
+            templateStatus = "Choose Advanced level, a quarter-note meter, and add at least one note."; return
+        }
+        let grids = Array((0..<authoredBeatCount).map(authoredGrid))
+        let template = SightCustomTemplate(id: UUID().uuidString.lowercased(), name: String(templateName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)), level: .advanced,
+            meter: settings.meter, subdivision: 48, beats: SightSettings.beatsPerBar(settings.meter), bars: templateBars, beatSubdivisions: grids,
+            hits: templateDraft.sorted { $0.step < $1.step }, createdAt: ISO8601DateFormatter().string(from: .now))
+        guard template.valid else { templateStatus = "This custom phrase has an unsupported note position."; return }
+        customTemplates = Array((customTemplates + [template]).suffix(40))
+        do {
+            try SightHistory.writeTemplates(customTemplates)
+            selectedTemplateID = template.id; exerciseOrigin = "template"
+            settings.level = .advanced; settings.meter = template.meter; settings.mixedMeters = false; settings.mixedSubdivisions = true; settings.focusRhythm = "mixed"; settings.style = "varied"
+            settings = settings.normalized; controller.fresh(settings, sourceTemplate: template)
+            templateStatus = "Saved your per-beat subdivision phrase as \(template.name)."
+        } catch { templateStatus = "Could not save this phrase template." }
+    }
     @MainActor private func createPhrasePackCode() {
         let selected = Array(customTemplates.suffix(20))
         let pack = SightPhrasePack(name: String(phrasePackName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)), templates: selected)
@@ -652,8 +711,7 @@ struct SightReadingView: View {
         controller.hit(voice, source: "midi", at: at, midiArticulation: articulation, correctionMs: NativeMIDICalibration.correction(for: sourceID), velocity: scoredVelocity)
     }
     @MainActor private func startSelectedExercise() {
-        if settings.dynamicsFocus {
-            guard source == "midi" else { controller.message = "Dynamics reading requires MIDI input with velocity sensitivity."; return }
+        if settings.dynamicsFocus && source == "midi" {
             guard midi.connectedSources.contains(selectedMidiSourceID) else { controller.message = "Connect MIDI before reading dynamics."; return }
             let missing = DrumVoice.allCases.filter { NativeMIDIVelocityCalibration.range(for: selectedMidiSourceID, voice: $0) == nil }
             guard missing.isEmpty else { controller.message = "Calibrate soft and accented MIDI strikes for: \(missing.map(\.title).joined(separator: ", "))."; return }
@@ -806,12 +864,13 @@ struct SightReadingView: View {
         if effectiveCueLevel == "standard" { label = "Pad \(index + 1)" }
         else { label = voice.title }
         return Button(label) {
-            controller.hit(voice, source: source, correctionMs: touchCorrection, sticking: settings.rudimentFocus != nil && voice == .snare ? selectedRudimentHand : nil)
+            controller.hit(voice, source: source, correctionMs: touchCorrection, velocity: settings.dynamicsFocus ? manualDynamicVelocity : nil, sticking: settings.rudimentFocus != nil && voice == .snare ? selectedRudimentHand : nil)
         }
         .accessibilityLabel("\(voice.title) drum pad")
         .frame(minWidth: 44, minHeight: 60)
         .disabled(controller.phase != .playing || source == "midi" || source == "audio-voices")
     }
+    private var manualDynamicVelocity: Int { dynamicIntent == "ghost" ? 45 : dynamicIntent == "accent" ? 105 : 70 }
 
     private func noteReviewRow(_ note: RatedHit, exercise: SightExercise, bar: Int) -> some View {
         let step = note.step ?? 0
@@ -928,7 +987,7 @@ struct SightReadingView: View {
     }
 
     @ViewBuilder private var resultSubmissionLink: some View {
-        if let code = controller.submissionCode() {
+        if let code = controller.submissionCode(includeTeacherReport: includeTeacherReport) {
             let item = "DH-SUB1:\(code)"
             ShareLink(item: item) {
                 Label("Send result to teacher", systemImage: "square.and.arrow.up")
@@ -962,7 +1021,7 @@ struct SightReadingView: View {
             Text("\(result.miss) misses · \(result.extra) extras")
             if let row = controller.history.last {
                 if let dynamicAccuracy = row.dynamicAccuracy {
-                    Text("Dynamic reading accuracy · \(dynamicAccuracy)% · calibration is specific to this MIDI device and drum voice.")
+                    Text("Dynamic reading accuracy · \(dynamicAccuracy)% · MIDI uses device calibration; touch and keyboard score the selected manual cue.")
                 }
                 if let rudimentAccuracy = row.rudimentAccuracy { Text("Rudiment stroke accuracy · \(rudimentAccuracy)%") }
                 if let contextErrors = row.contextErrors, !contextErrors.isEmpty {
@@ -1085,6 +1144,14 @@ struct SightReadingView: View {
                         }
                     }
                     if let exercise = controller.exercise {
+                        Button("Prepare MIDI file") { midiExportURL = makeMIDIFile(exercise) }
+                        if let midiExportURL {
+                            ShareLink(item: midiExportURL) { Label("Share MIDI (.mid)", systemImage: "square.and.arrow.up") }
+                        }
+                        Button("Prepare MusicXML score") { musicXmlExportURL = makeMusicXMLFile(exercise) }
+                        if let musicXmlExportURL {
+                            ShareLink(item: musicXmlExportURL) { Label("Share MusicXML", systemImage: "square.and.arrow.up") }
+                        }
                         Button("Prepare printable score") {
                             printableURL = makePrintablePDF(exercise, showSticking: showSticking)
                         }
@@ -1111,6 +1178,15 @@ struct SightReadingView: View {
                 if !controller.assignmentFeedback.isEmpty {
                     Text(controller.assignmentFeedback).accessibilityIdentifier("sight-assignment-feedback")
                 }
+                if let report = controller.importedTeacherReport {
+                    GroupBox("Opt-in per-bar report") {
+                        ForEach(Array(report.enumerated()), id: \.offset) { item in
+                            let row = item.element
+                            Text("Bar \(row.bar) · \(row.voice): \(row.expected) expected, \(row.misses) missed, \(row.extras) extra · \(row.early) early, \(row.late) late · mean \(row.meanOffsetMs.map { "\($0) ms" } ?? "—")")
+                                .font(.caption)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1133,7 +1209,9 @@ struct SightReadingView: View {
     private func createTeacherAssignment() {
         if let code = controller.createAssignmentCode(settings: settings, title: assignmentTitle,
                                                      dueDate: assignmentDueDate,
-                                                     minimumAccuracy: assignmentMinimumAccuracy) {
+                                                     minimumAccuracy: assignmentMinimumAccuracy,
+                                                     sourcePattern: exerciseOrigin == "repertoire" ? selectedSourcePattern : nil,
+                                                     sourceTemplate: exerciseOrigin == "template" ? selectedCustomTemplate : nil) {
             shareAssignmentCode = code
         } else {
             shareAssignmentCode = ""
@@ -1282,7 +1360,7 @@ struct SightReadingView: View {
     @ViewBuilder private func scoreLegend(for exercise: SightExercise) -> some View {
         if effectiveCueLevel == "full" {
             let dynamicsCue = exercise.settings.dynamicsFocus
-                ? " Parentheses mark ghost strokes; dynamics use calibrated MIDI velocity."
+                ? " Parentheses mark ghost strokes; use MIDI velocity or the manual ghost/normal/accent selector."
                 : " Accents are cues, not scored dynamics."
             Text("Legend: Kick · Space, Snare · F, Hi-hat · J, Tom · K, Crash · L. Cross heads: cymbals. > accent; rests: silence." + dynamicsCue)
                 .font(.caption)
@@ -1336,6 +1414,11 @@ struct SightReadingView: View {
 
     private var attemptContent: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 12) {
+            if settings.dynamicsFocus && (source == "touch" || source == "keyboard") {
+                Picker("Dynamic cue · keys 1, 2, 3", selection: $dynamicIntent) {
+                    Text("1 · Ghost").tag("ghost"); Text("2 · Normal").tag("normal"); Text("3 · Accent").tag("accent")
+                }.pickerStyle(.segmented)
+            }
             if settings.rudimentFocus != nil && source == "touch" {
                 Picker("Rudiment hand", selection: $selectedRudimentHand) { Text("Right · R").tag("R"); Text("Left · L").tag("L") }.pickerStyle(.segmented)
             }
@@ -1345,6 +1428,9 @@ struct SightReadingView: View {
                 }
             }
             liveFeedbackDisplay
+            if controller.result != nil && controller.confidenceRecorded {
+                Toggle("Include an opt-in per-bar teacher summary (misses, extras, early/late counts, mean timing; no raw notes)", isOn: $includeTeacherReport)
+            }
             confidenceReflectionPanel
             completedResults
         })
@@ -1399,6 +1485,9 @@ struct SightReadingView: View {
                 .toolbar(focusMode ? .hidden : .visible, for: .navigationBar)
                 .focusable().focused($keyboardFocused)
                 .onKeyPress(phases: .down, action: handleKeyboardPress)
+                .onChange(of: controller.hapticCueIndex) { _, _ in
+                    if hapticCues { UIImpactFeedbackGenerator(style: controller.hapticCueAccent ? .medium : .light).impactOccurred(intensity: controller.hapticCueAccent ? 0.7 : 0.4) }
+                }
                 .task { await prepareSightReading() }
         )
         let sessionEvents = AnyView(
@@ -1464,6 +1553,7 @@ struct SightReadingView: View {
         guard !controller.active else { return }
         let normalized = value.normalized
         settings = normalized
+        if normalized.level != .advanced || SightSettings.denominator(normalized.meter) != 4 { templateMixedGrid = false; templateDraft = [] }
         guard controller.exercise?.settings != normalized else { return }
         let pattern = exerciseOrigin == "repertoire" ? selectedSourcePattern : nil
         let template = exerciseOrigin == "template" ? selectedCustomTemplate : nil
@@ -1488,7 +1578,9 @@ struct SightReadingView: View {
             settings.level = template.level
             settings.meter = template.meter
             settings.mixedMeters = false
-            settings.mixedSubdivisions = false
+            settings.mixedSubdivisions = template.subdivision == 48
+            settings.focusRhythm = template.subdivision == 20 ? "quintuplets" : template.subdivision == 28 ? "septuplets" : template.subdivision == 48 ? "mixed" : template.subdivision == 12 ? "triplets" : template.subdivision == 16 ? "sixteenths" : template.subdivision == 4 ? "quarters" : "eighths"
+            settings.triplets = template.subdivision == 12
             settings = settings.normalized
             controller.fresh(settings, sourceTemplate: template)
         default:
@@ -1521,7 +1613,9 @@ struct SightReadingView: View {
         settings.level = template.level
         settings.meter = template.meter
         settings.mixedMeters = false
-        settings.mixedSubdivisions = false
+        settings.mixedSubdivisions = template.subdivision == 48
+        settings.focusRhythm = template.subdivision == 20 ? "quintuplets" : template.subdivision == 28 ? "septuplets" : template.subdivision == 48 ? "mixed" : template.subdivision == 12 ? "triplets" : template.subdivision == 16 ? "sixteenths" : template.subdivision == 4 ? "quarters" : "eighths"
+        settings.triplets = template.subdivision == 12
         settings = settings.normalized
         controller.fresh(settings, sourceTemplate: template)
     }
@@ -1563,6 +1657,36 @@ struct SightReadingView: View {
                 GroupBox("Custom phrase templates") {
                     TextField("Template name", text: $templateName).textFieldStyle(.roundedBorder)
                     Picker("Measures to save", selection: $templateBars) { Text("1 measure").tag(1); Text("2 measures").tag(2); Text("4 measures").tag(4) }
+                    if settings.level == .advanced && SightSettings.denominator(settings.meter) == 4 {
+                        Toggle("Compose a phrase with a separate subdivision on each beat", isOn: Binding(get: { templateMixedGrid }, set: { enabled in
+                            templateMixedGrid = enabled; templateDraft = []
+                            let initial = settings.focusRhythm == "triplets" ? 12 : settings.focusRhythm == "eighths" ? 8 : 16
+                            templateBeatGrid = Array(repeating: initial, count: authoredBeatCount)
+                        }))
+                    }
+                    if templateMixedGrid {
+                        Text("Choose eighths, triplets, or sixteenths on each beat, then tap the voice cells to add notes. The phrase uses quarter-note BPM.").font(.caption)
+                        Toggle("Mark new notes as accented", isOn: $templateAccent)
+                        ForEach(0..<authoredBeatCount, id: \.self) { beatIndex in
+                            GroupBox("Measure \(beatIndex / Int(SightSettings.beatsPerBar(settings.meter).rounded()) + 1) · Beat \(beatIndex % Int(SightSettings.beatsPerBar(settings.meter).rounded()) + 1)") {
+                                Picker("Subdivision", selection: Binding(get: { authoredGrid(beatIndex) }, set: { setAuthoredGrid($0, at: beatIndex) })) {
+                                    Text("Eighths").tag(8); Text("Triplets").tag(12); Text("Sixteenths").tag(16)
+                                }.pickerStyle(.segmented)
+                                ForEach(DrumVoice.allCases) { voice in
+                                    HStack {
+                                        Text(voice.title).frame(width: 70, alignment: .leading)
+                                        ForEach(0..<(authoredGrid(beatIndex) / 4), id: \.self) { slot in
+                                            let step = beatIndex * 12 + slot * (12 / (authoredGrid(beatIndex) / 4))
+                                            let existing = templateDraft.first(where: { $0.step == step && $0.instrument == voice })
+                                            Button(existing == nil ? "·" : (existing?.accent == true ? ">" : "●")) { toggleAuthoredNote(beat: beatIndex, slot: slot, voice: voice) }
+                                                .buttonStyle(.bordered).accessibilityLabel("\(existing == nil ? "Add" : "Remove") \(voice.title) on beat \(beatIndex + 1), slot \(slot + 1)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Button("Save custom mixed-grid phrase", action: saveAuthoredTemplate).disabled(templateDraft.isEmpty)
+                    }
                     Button("Save current \(templateBars)-measure phrase") { saveCurrentTemplate() }.disabled(controller.active || controller.exercise == nil)
                     if !customTemplates.isEmpty { Text("\(customTemplates.count) saved templates · select one under Exercise source to reuse it.").font(.caption) }
                     TextField("Phrase pack name", text: $phrasePackName).textFieldStyle(.roundedBorder)
@@ -1626,13 +1750,13 @@ struct SightReadingView: View {
                     if settings.rudimentFocus != nil { Text("Keyboard and touch require the displayed hand. MIDI and microphone score timing and stroke count without tracking sticking.").font(.caption) }
                 }
                 if settings.level == .advanced {
-                    Toggle("Read ghost, normal, and accented dynamics with MIDI", isOn: Binding(get: { settings.dynamicsFocus }, set: { value in settings.dynamicsFocus = value; if value { source = "midi" } }))
-                    if settings.dynamicsFocus { Text("Calibrate soft and accented MIDI velocities per voice. Dynamic accuracy is reported separately from note and timing scores.").font(.caption) }
+                    Toggle("Read ghost, normal, and accented dynamics", isOn: Binding(get: { settings.dynamicsFocus }, set: { value in settings.dynamicsFocus = value }))
+                    if settings.dynamicsFocus { Text("MIDI uses calibrated strike velocity. Touch and keyboard use the manual 1–3 dynamic selector. Dynamic accuracy is reported separately from note and timing scores.").font(.caption) }
                 }
                 Picker("Rhythm focus", selection: $settings.focusRhythm) {
                     Text("Mixed").tag("mixed"); Text("Quarters").tag("quarters"); Text("Eighths").tag("eighths")
                     if settings.level != .beginner { Text("Sixteenths").tag("sixteenths") }
-                    if settings.level == .advanced && SightSettings.denominator(settings.meter) == 4 && !settings.mixedMeters && !settings.mixedSubdivisions { Text("Triplets").tag("triplets") }
+                    if settings.level == .advanced && SightSettings.denominator(settings.meter) == 4 && !settings.mixedMeters && !settings.mixedSubdivisions { Text("Triplets").tag("triplets"); Text("Quintuplets").tag("quintuplets"); Text("Septuplets").tag("septuplets") }
                 }
                 Picker("Voice focus", selection: $settings.focusVoice) {
                     Text("Mixed voices").tag("mixed")
@@ -1658,6 +1782,7 @@ struct SightReadingView: View {
                 Picker("Reading cues", selection: $cueLevel) { Text("Full legend and pad labels").tag("full"); Text("Compact legend").tag("compact"); Text("Standard notation · no legend").tag("standard"); Text("Fade cues with progress").tag("adaptive") }
                 Toggle("Show suggested R/L sticking", isOn: $showSticking)
                 Toggle("Hide the moving beat cursor for a challenge", isOn: $hideCursorDuringPlay)
+                Toggle("Haptic beat cues on this device", isOn: $hapticCues)
                 Picker("Score reveal during the pass", selection: $scoreReveal) {
                     Text("Show the full score").tag("full")
                     Text("Current measure only").tag("current")
@@ -1751,13 +1876,18 @@ struct SightReadingView: View {
     private func handleKeyboardPress(_ press: KeyPress) -> KeyPress.Result {
         guard source == "keyboard", controller.phase == .playing, press.modifiers.isEmpty else { return .ignored }
         let key = press.characters.lowercased()
+        if settings.dynamicsFocus {
+            if key == "1" { dynamicIntent = "ghost"; return .handled }
+            if key == "2" { dynamicIntent = "normal"; return .handled }
+            if key == "3" { dynamicIntent = "accent"; return .handled }
+        }
         if settings.rudimentFocus != nil, key == "r" || key == "l" {
             controller.hit(.snare, source: "keyboard", correctionMs: touchCorrection, sticking: key.uppercased())
             return .handled
         }
         let voices: [String: DrumVoice] = [" ": .kick, "f": .snare, "j": .hihat, "k": .tom, "l": .crash]
         guard let voice = voices[key] else { return .ignored }
-        controller.hit(voice, source: "keyboard", correctionMs: touchCorrection)
+        controller.hit(voice, source: "keyboard", correctionMs: touchCorrection, velocity: settings.dynamicsFocus ? manualDynamicVelocity : nil)
         return .handled
     }
 
@@ -1785,7 +1915,7 @@ struct SightReadingView: View {
         }
         let practice = controller.history.filter { $0.classification != "reading" }
         let recent = Array(rows.suffix(10))
-        let fluencyNames = ["quarters", "eighths", "sixteenths", "triplets", "syncopation", "rests"]
+        let fluencyNames = ["quarters", "eighths", "sixteenths", "triplets", "quintuplets", "septuplets", "syncopation", "rests"]
         let fluencySummary = fluencyNames.compactMap { name -> String? in
             let values = rows.compactMap { $0.fluency?[name] }
             guard !values.isEmpty else { return nil }
@@ -1889,7 +2019,7 @@ struct SightReadingView: View {
                 Picker("Goal rhythm", selection: $goalDraft.focusRhythm) {
                     Text("Mixed").tag("mixed"); Text("Quarters").tag("quarters"); Text("Eighths").tag("eighths")
                     if goalDraft.level != .beginner { Text("Sixteenths").tag("sixteenths") }
-                    if goalDraft.level == .advanced && SightSettings.denominator(goalDraft.meter) == 4 { Text("Triplets").tag("triplets") }
+                    if goalDraft.level == .advanced && SightSettings.denominator(goalDraft.meter) == 4 { Text("Triplets").tag("triplets"); Text("Quintuplets").tag("quintuplets"); Text("Septuplets").tag("septuplets") }
                 }
                 Stepper("Accuracy target: \(goalDraft.accuracy)%", value: $goalDraft.accuracy, in: 50...100)
                 Stepper("First readings to complete: \(goalDraft.targetReads)", value: $goalDraft.targetReads, in: 1...20)
@@ -1918,6 +2048,135 @@ struct SightReadingView: View {
         midiReadinessVerified = []
         midiReadinessRemaining = DrumVoice.allCases
         controller.message = "Readiness check: strike the \(midiReadinessRemaining[0].title) pad."
+    }
+    private func exportBaseName(_ exercise: SightExercise) -> String {
+        let source = exercise.sourceLabel ?? "sight-reading"
+        let words = source.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let slug = words.joined(separator: "-").lowercased()
+        return "\(slug.isEmpty ? "sight-reading" : String(slug.prefix(80)))-\(exercise.seed)"
+    }
+    @MainActor private func writeExport(_ data: Data, exercise: SightExercise, fileType: String) -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(exportBaseName(exercise)).\(fileType)")
+        do { try data.write(to: url, options: .atomic); return url }
+        catch { controller.message = "Could not prepare the \(fileType.uppercased()) export."; return nil }
+    }
+    @MainActor private func makeMIDIFile(_ exercise: SightExercise) -> URL? {
+        typealias Event = (tick: Int, order: Int, bytes: [UInt8])
+        var events: [Event] = []
+        func variableLength(_ input: Int) -> [UInt8] {
+            var value = max(0, input), buffer = value & 0x7f
+            value >>= 7
+            while value > 0 { buffer = (buffer << 8) | ((value & 0x7f) | 0x80); value >>= 7 }
+            var bytes: [UInt8] = []
+            while true { bytes.append(UInt8(buffer & 0xff)); if buffer & 0x80 != 0 { buffer >>= 8 } else { break } }
+            return bytes
+        }
+        func addTempo(_ bar: Int) {
+            let micros = 60_000_000 / max(1, exercise.bpm(forBar: bar))
+            events.append((Int((exercise.startBeatForBar(bar) * 480).rounded()), -2, [0xff, 0x51, 0x03, UInt8((micros >> 16) & 0xff), UInt8((micros >> 8) & 0xff), UInt8(micros & 0xff)]))
+        }
+        let trackName = Array("Drum Hero sight reading".utf8)
+        events.append((0, -3, [0xff, 0x03] + variableLength(trackName.count) + trackName))
+        var previousMeter = ""
+        for bar in 0..<exercise.settings.bars {
+            addTempo(bar)
+            let meter = exercise.meterForBar(bar)
+            if meter != previousMeter {
+                let components = meter.split(separator: "/").compactMap { Int($0) }
+                let numerator = components.first ?? 4, denominator = components.dropFirst().first ?? 4
+                let exponent = Int(log2(Double(max(1, denominator))).rounded())
+                let tick = Int((exercise.startBeatForBar(bar) * 480).rounded())
+                events.append((tick, -1, [0xff, 0x58, 0x04, UInt8(numerator & 0xff), UInt8(exponent & 0xff), 24, 8]))
+                previousMeter = meter
+            }
+        }
+        let notes: [DrumVoice: UInt8] = [.kick: 36, .snare: 38, .hihat: 42, .tom: 50, .crash: 49]
+        for hit in exercise.hits {
+            let globalBeat = Double(hit.step) * 4 / Double(exercise.subdivision)
+            let bar = exercise.barIndex(forBeat: globalBeat)
+            let localStep = hit.step - exercise.startStepForBar(bar)
+            let tick = Int(((exercise.startBeatForBar(bar) + Double(localStep) * 4 / Double(exercise.subdivision)) * 480).rounded())
+            let velocity = UInt8(max(1, min(127, hit.velocityTarget ?? (hit.accent ? 110 : 85))))
+            guard let note = notes[hit.instrument] else { continue }
+            events.append((tick, 1, [0x99, note, velocity]))
+            events.append((tick + 60, 0, [0x89, note, 0]))
+        }
+        events.sort { $0.tick == $1.tick ? $0.order < $1.order : $0.tick < $1.tick }
+        var track: [UInt8] = [], previousTick = 0
+        for event in events {
+            track.append(contentsOf: variableLength(event.tick - previousTick))
+            track.append(contentsOf: event.bytes)
+            previousTick = event.tick
+        }
+        track.append(contentsOf: [0x00, 0xff, 0x2f, 0x00])
+        var file: [UInt8] = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0, 0x4d, 0x54, 0x72, 0x6b]
+        file.append(contentsOf: [UInt8((track.count >> 24) & 0xff), UInt8((track.count >> 16) & 0xff), UInt8((track.count >> 8) & 0xff), UInt8(track.count & 0xff)])
+        file.append(contentsOf: track)
+        return writeExport(Data(file), exercise: exercise, fileType: "mid")
+    }
+    @MainActor private func makeMusicXMLFile(_ exercise: SightExercise) -> URL? {
+        func escape(_ value: String) -> String { value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "'", with: "&apos;") }
+        let voices = DrumVoice.allCases
+        let notes: [DrumVoice: Int] = [.kick: 36, .snare: 38, .hihat: 42, .tom: 50, .crash: 49]
+        let pitches: [DrumVoice: (String, Int)] = [.kick: ("F", 4), .snare: ("C", 5), .hihat: ("G", 5), .tom: ("D", 5), .crash: ("A", 5)]
+        let instruments = voices.enumerated().map { index, voice in
+            "<score-instrument id=\"P1-I\(index + 1)\"><instrument-name>\(voice.title)</instrument-name></score-instrument>"
+        }.joined()
+        let midiInstruments = voices.enumerated().map { index, voice in
+            "<midi-instrument id=\"P1-I\(index + 1)\"><midi-channel>10</midi-channel><midi-program>1</midi-program><midi-unpitched>\((notes[voice] ?? 38) + 1)</midi-unpitched></midi-instrument>"
+        }.joined()
+        let divisions = exercise.subdivision
+        var measures: [String] = []
+        for bar in 0..<exercise.settings.bars {
+            let meter = exercise.meterForBar(bar).split(separator: "/").compactMap { Int($0) }
+            let numerator = meter.first ?? 4, denominator = meter.dropFirst().first ?? 4
+            let length = exercise.stepsForBar(bar), start = exercise.startStepForBar(bar), end = start + length
+            let measureTicks = Int((exercise.beatsForBar(bar) * Double(divisions)).rounded())
+            let bpm = exercise.bpm(forBar: bar)
+            var body = "<attributes><divisions>\(divisions)</divisions><time><beats>\(numerator)</beats><beat-type>\(denominator)</beat-type></time><clef><sign>percussion</sign><line>2</line></clef></attributes><direction placement=\"above\"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>\(bpm)</per-minute></metronome></direction-type><sound tempo=\"\(bpm)\"/></direction>"
+            let hits = Dictionary(grouping: exercise.hits.filter { $0.step >= start && $0.step < end }, by: \.step)
+            let positions = hits.keys.sorted()
+            var cursor = 0
+            func rest(_ duration: Int) -> String { "<note><rest/><duration>\(duration)</duration><voice>1</voice></note>" }
+            for (positionIndex, absoluteStep) in positions.enumerated() {
+                let local = absoluteStep - start
+                if local > cursor { body += rest((local - cursor) * 4) }
+                let stepHits = (hits[absoluteStep] ?? []).sorted { voices.firstIndex(of: $0.instrument)! < voices.firstIndex(of: $1.instrument)! }
+                let next = positionIndex + 1 < positions.count ? positions[positionIndex + 1] - start : length
+                let subdivision = exercise.subdivision == 48 ? (stepHits.first?.sightSubdivision ?? exercise.grid(forStep: absoluteStep) ?? 16) : exercise.subdivision
+                let nominalSteps = exercise.subdivision == 48 ? max(1, 48 / max(1, subdivision)) : 1
+                let durationSteps = max(1, min(nominalSteps, min(next - local, length - local)))
+                let duration = durationSteps * 4
+                for (hitIndex, hit) in stepHits.enumerated() {
+                    let pitch = pitches[hit.instrument] ?? ("C", 5)
+                    let instrumentIndex = voices.firstIndex(of: hit.instrument) ?? 1
+                    let notehead = [.hihat, .crash].contains(hit.instrument) ? "<notehead>x</notehead>" : ""
+                    let accent = hit.accent ? "<notations><articulations><accent/></articulations></notations>" : ""
+                    let chord = hitIndex > 0 ? "<chord/>" : ""
+                    let type: String
+                    let tuplet: String
+                    if subdivision == 20 || subdivision == 28 {
+                        type = "<type>16th</type>"
+                        let actual = subdivision == 20 ? 5 : 7
+                        tuplet = "<time-modification><actual-notes>\(actual)</actual-notes><normal-notes>4</normal-notes></time-modification>"
+                    } else if subdivision == 12 {
+                        type = "<type>eighth</type>"
+                        tuplet = "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>"
+                    } else {
+                        type = subdivision >= 16 ? "<type>16th</type>" : subdivision == 8 ? "<type>eighth</type>" : "<type>quarter</type>"
+                        tuplet = ""
+                    }
+                    body += "<note>\(chord)<unpitched><display-step>\(pitch.0)</display-step><display-octave>\(pitch.1)</display-octave></unpitched><instrument id=\"P1-I\(instrumentIndex + 1)\"/><duration>\(duration)</duration><voice>1</voice>\(type)\(tuplet)\(notehead)\(accent)</note>"
+                }
+                cursor = local + durationSteps
+            }
+            if cursor < length { body += rest((length - cursor) * 4) }
+            if positions.isEmpty { body = "<attributes><divisions>\(divisions)</divisions><time><beats>\(numerator)</beats><beat-type>\(denominator)</beat-type></time><clef><sign>percussion</sign><line>2</line></clef></attributes><direction placement=\"above\"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>\(bpm)</per-minute></metronome></direction-type><sound tempo=\"\(bpm)\"/></direction>" + rest(measureTicks) }
+            measures.append("<measure number=\"\(bar + 1)\">\(body)</measure>")
+        }
+        let title = escape(exercise.sourceLabel ?? "Drum Hero sight-reading exercise")
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><score-partwise version=\"4.0\"><work><work-title>\(title)</work-title></work><identification><encoding><software>Drum Hero</software></encoding></identification><part-list><score-part id=\"P1\"><part-name>Drum Set</part-name>\(instruments)\(midiInstruments)</score-part></part-list><part id=\"P1\">\(measures.joined())</part></score-partwise>"
+        return writeExport(Data(xml.utf8), exercise: exercise, fileType: "musicxml")
     }
     @MainActor private func makePrintablePDF(_ exercise: SightExercise, showSticking: Bool) -> URL? {
         let imageRenderer = ImageRenderer(content: SightStaff(exercise: exercise, beat: nil, showSticking: showSticking).frame(width: 980, height: CGFloat(170 * exercise.settings.bars)))
@@ -2022,7 +2281,7 @@ struct SightStaff: View {
             var duration = 1
             if hits.isEmpty {
                 let grid = exercise.grid(forStep: start + step)
-                let lengths = exercise.subdivision == 48 ? Array(Set([12, 48 / (grid ?? 16), 1])).sorted(by: >) : exercise.subdivision == 12 ? [3, 1] : [16, 8, 4, 2, 1]
+                    let lengths = exercise.subdivision == 48 ? Array(Set([12, 48 / (grid ?? 16), 1])).sorted(by: >) : exercise.subdivision == 12 ? [3, 1] : [20, 28].contains(exercise.subdivision) ? [exercise.subdivision / 4, 1] : [16, 8, 4, 2, 1]
                 for length in lengths where step % length == 0 && step + length <= barSteps {
                     let silent = (step..<(step + length)).allSatisfy { candidate in
                         group(candidate, meter: meter) == group(step, meter: meter)
@@ -2043,6 +2302,9 @@ struct SightStaff: View {
             if event.hits.isEmpty { return event.duration >= 12 ? 0 : event.duration <= 3 ? 2 : 1 }
             return grid == 16 ? 2 : 1
         }
+        if event.hits.isEmpty && [20, 28].contains(exercise.subdivision) { return 0 }
+        if exercise.subdivision == 20 { return 1 }
+        if exercise.subdivision == 28 { return 2 }
         return max(0, Int(log2(Double(exercise.subdivision) / Double(event.duration) * (exercise.subdivision == 12 ? 2.0 / 3 : 1) / 4).rounded()))
     }
     var body: some View {
@@ -2160,6 +2422,16 @@ struct SightStaff: View {
                         var bracket = Path(); bracket.move(to: CGPoint(x: x0, y: y + 4 * scale)); bracket.addLine(to: CGPoint(x: x0, y: y)); bracket.addLine(to: CGPoint(x: x1, y: y)); bracket.addLine(to: CGPoint(x: x1, y: y + 4 * scale))
                         context.stroke(bracket, with: .color(.primary), lineWidth: 1)
                         context.draw(Text("3").font(.system(size: 9 * scale)), at: CGPoint(x: (x0 + x1) / 2, y: y - 3 * scale))
+                    }
+                } else if [20, 28].contains(exercise.subdivision) {
+                    let tuplet = exercise.subdivision == 20 ? 5 : 7, beatSteps = exercise.subdivision / 4
+                    for start in stride(from: 0, to: barSteps, by: beatSteps) {
+                        let x0 = left + 20 + Double(start) * unitWidth
+                        let x1 = x0 + Double(beatSteps) * unitWidth
+                        let y = Double(row) * rowHeight + 27 * scale
+                        var bracket = Path(); bracket.move(to: CGPoint(x: x0, y: y + 4 * scale)); bracket.addLine(to: CGPoint(x: x0, y: y)); bracket.addLine(to: CGPoint(x: x1, y: y)); bracket.addLine(to: CGPoint(x: x1, y: y + 4 * scale))
+                        context.stroke(bracket, with: .color(.primary), lineWidth: 1)
+                        context.draw(Text(String(tuplet)).font(.system(size: 9 * scale)), at: CGPoint(x: (x0 + x1) / 2, y: y - 3 * scale))
                     }
                 }
                 if let beat, beat >= barStartBeat && beat < barStartBeat + barBeats {

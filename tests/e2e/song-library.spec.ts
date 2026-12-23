@@ -11,8 +11,10 @@ test("create a song, edit a drum part, and open practice", async ({ page }) => {
   page.once("dialog", (dialog) => dialog.accept("Verse"));
   await page.getByRole("button", { name: "Add section" }).click();
   await page.getByRole("button", { name: "Add part" }).click();
-  await page.getByRole("button", { name: "kick step 1" }).click();
-  await expect(page.getByRole("button", { name: "kick step 1" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByText("Edit arrangement with the five-voice step grid", { exact: true }).click();
+  const kickRow = page.getByRole("group", { name: "kick voice row", exact: true });
+  await kickRow.getByRole("button").first().click();
+  await expect(kickRow.getByRole("button").first()).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Practice this part here", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Practice", exact: true })).toHaveAttribute("aria-selected", "true");
 });
@@ -31,7 +33,9 @@ test("review and merge a library backup", async ({ page }) => {
   const song = { id: "imported-1", title: "Backup Beat", artist: "Test Artist", difficulty: "Beginner", bpm: 90, meter: "4/4", tags: [], notes: "", sections: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
   const backup = { version: 1, songs: [song], collections: [], favorites: [], progress: [], queues: [], setlists: [], journals: [], notes: [], schedules: [], recordings: [], reviews: [], tempoRamps: [], checklists: [], snapshots: [], roles: [] };
   await page.getByText("Backup and account sync", { exact: true }).click();
-  await page.getByText("Merge library backup", { exact: true }).click();
+  const mergeDetails = page.getByText("Merge library backup", { exact: true });
+  await mergeDetails.focus();
+  await page.keyboard.press("Enter");
   await page.getByLabel("Library backup JSON").fill(JSON.stringify(backup));
   await page.getByRole("button", { name: "Review metadata backup", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Review library backup" })).toBeVisible();

@@ -1,5 +1,5 @@
 import { classifyOffset, findClosestExpected, stepDurationMs, summarizeHits } from "./scoring";
-import { TRAINER_VOICES, type Instrument, type TrainerVoice, type MidiArticulation, type PatternHit, type PracticePattern, type RatedHit, type SessionResult } from "./types";
+import { TRAINER_VOICES, type Groove, type Instrument, type TrainerVoice, type MidiArticulation, type PatternHit, type PracticePattern, type RatedHit, type SessionResult, type TrainerMeasureMap } from "./types";
 import { learnerProfileIdFromBrowser, learnerStorageKey } from "./learner-profiles";
 import { normalizeTrainerCueSequence } from "./trainer-cue-sequences";
 
@@ -26,6 +26,8 @@ export type TrainerRound = {
   transferFromPatternId?: string;
   /** Compact hit summaries retained when detailed timing ages out of history. */
   compactAnalysis?: TrainerCompactAnalysis;
+  /** Per-measure BPM actually used by this round, including an in-round ramp. */
+  tempoMap?: number[];
   /** This imported result has score and accuracy only, without per-hit timing. */
   summaryOnly?: true;
 };
@@ -34,7 +36,7 @@ export type TrainerCompactAnalysis = { version: 1; byVoice: Partial<Record<Train
 export type TrainerPortableRoutine = { name: string; steps: Array<{ patternId: string; bpm: number; repetitions: 4 | 8 | 10 | 16; fillPatternId: string; fillAfterBars: 1 | 2 | 4 }>; gated: boolean; accuracyTarget: 70 | 80 | 85 | 90 | 95; timingTarget: 25 | 35 | 50 | 75 };
 export type TrainerPortableCueSequence = { id: string; name: string; cues: Array<{ beat: number; action: "crash" | "loud" | "soft" | "dropout" | "accent-shift"; voice?: TrainerVoice }> };
 export type TrainerPortableCoachFeedback = { id: string; takeId: string; patternName: string; bpm: number; receivedAt: string; comments: Array<{ id: string; timeMs: number; note: string; createdAt: string; location?: { bar: number; beat: number; step?: number; voice?: TrainerVoice } }> };
-export type TrainerPortableRound = Pick<TrainerRound, "id" | "patternId" | "patternName" | "bpm" | "playedAt" | "mode" | "source" | "ratings" | "repetitions" | "durationSeconds" | "result" | "meter" | "focusedDrill" | "feel" | "limbFocus" | "adaptation" | "variationId" | "backingChallenge" | "notes" | "tags" | "voicePractice" | "voiceFocus" | "voiceLayerCount" | "rudimentHandCheck" | "transferFromPatternId" | "compactAnalysis"> & { summaryOnly: true; hits?: RatedHit[] };
+export type TrainerPortableRound = Pick<TrainerRound, "id" | "patternId" | "patternName" | "bpm" | "playedAt" | "mode" | "source" | "ratings" | "repetitions" | "durationSeconds" | "result" | "meter" | "focusedDrill" | "feel" | "limbFocus" | "adaptation" | "variationId" | "backingChallenge" | "notes" | "tags" | "voicePractice" | "voiceFocus" | "voiceLayerCount" | "rudimentHandCheck" | "transferFromPatternId" | "compactAnalysis" | "tempoMap"> & { summaryOnly: true; hits?: RatedHit[] };
 export type TrainerPortableData = { rounds: TrainerPortableRound[]; routine?: TrainerPortableRoutine; cueSequences?: TrainerPortableCueSequence[]; coachFeedback?: TrainerPortableCoachFeedback[] };
 export type AudioDynamicsCalibration = { noiseRms?: number; ghostRms?: number; accentRms?: number };
 export type TrainerDeviceProfile = { latencyMs: number; latencyCalibrated?: boolean; latencySpreadMs?: number | null; latencyCalibratedAt?: string | null; midiMap: Record<number, TrainerVoice | null>; midiArticulations: Record<number, MidiArticulation | null>; midiVelocityRanges?: Record<number, { soft: number; hard: number }>; midiHands?: Record<number, "R" | "L" | null>; midiHandChannels?: { left: number | null; right: number | null }; audioTemplates: Partial<Record<Instrument, number[]>>; audioDynamics?: Partial<Record<Instrument, AudioDynamicsCalibration>> };
@@ -108,10 +110,10 @@ export function retainTrainerRoundHistory(rounds: TrainerRound[]): TrainerRound[
 }
 export function defaultTrainerDeviceProfile(state: TrainerState): TrainerDeviceProfile { return { latencyMs: state.latencyMs, latencyCalibrated: false, midiMap: { ...state.midiMap }, midiArticulations: { ...DEFAULT_MIDI_ARTICULATIONS }, midiVelocityRanges: {}, midiHands: {}, midiHandChannels: { left: null, right: null }, audioTemplates: {} }; }
 export function getTrainerDeviceProfile(state: TrainerState, key: string): TrainerDeviceProfile { return state.deviceProfiles[key] ?? defaultTrainerDeviceProfile(state); }
-const PORTABLE_ROUND_KEYS = new Set(["id", "patternId", "patternName", "bpm", "playedAt", "mode", "source", "ratings", "repetitions", "durationSeconds", "result", "meter", "focusedDrill", "feel", "limbFocus", "adaptation", "variationId", "backingChallenge", "notes", "tags", "voicePractice", "voiceFocus", "voiceLayerCount", "rudimentHandCheck", "transferFromPatternId", "compactAnalysis", "summaryOnly", "hits"]);
+const PORTABLE_ROUND_KEYS = new Set(["id", "patternId", "patternName", "bpm", "playedAt", "mode", "source", "ratings", "repetitions", "durationSeconds", "result", "meter", "focusedDrill", "feel", "limbFocus", "adaptation", "variationId", "backingChallenge", "notes", "tags", "voicePractice", "voiceFocus", "voiceLayerCount", "rudimentHandCheck", "transferFromPatternId", "compactAnalysis", "tempoMap", "summaryOnly", "hits"]);
 export function portableTrainerRound(round: TrainerRound, includeTiming = false): TrainerPortableRound {
-  const { id, patternId, patternName, bpm, playedAt, mode, source, ratings, repetitions, durationSeconds, result, meter, focusedDrill, feel, limbFocus, adaptation, variationId, backingChallenge, notes, tags, voicePractice, voiceFocus, voiceLayerCount, rudimentHandCheck, transferFromPatternId, compactAnalysis } = round;
-  return { id, patternId, patternName, bpm, playedAt, mode, source, ratings, ...(repetitions === undefined ? {} : { repetitions }), ...(durationSeconds === undefined ? {} : { durationSeconds }), result, ...(meter ? { meter } : {}), ...(focusedDrill ? { focusedDrill } : {}), ...(feel ? { feel } : {}), ...(limbFocus ? { limbFocus } : {}), ...(adaptation ? { adaptation } : {}), ...(variationId ? { variationId } : {}), ...(backingChallenge ? { backingChallenge } : {}), ...(notes ? { notes } : {}), ...(tags ? { tags } : {}), ...(voicePractice ? { voicePractice } : {}), ...(voiceFocus ? { voiceFocus } : {}), ...(voiceLayerCount ? { voiceLayerCount } : {}), ...(rudimentHandCheck === undefined ? {} : { rudimentHandCheck }), ...(transferFromPatternId ? { transferFromPatternId } : {}), ...(compactAnalysis ? { compactAnalysis } : {}), ...(includeTiming && round.hits?.length ? { hits: round.hits.slice(0, 600) } : {}), summaryOnly: true };
+  const { id, patternId, patternName, bpm, playedAt, mode, source, ratings, repetitions, durationSeconds, result, meter, focusedDrill, feel, limbFocus, adaptation, variationId, backingChallenge, notes, tags, voicePractice, voiceFocus, voiceLayerCount, rudimentHandCheck, transferFromPatternId, compactAnalysis, tempoMap } = round;
+  return { id, patternId, patternName, bpm, playedAt, mode, source, ratings, ...(repetitions === undefined ? {} : { repetitions }), ...(durationSeconds === undefined ? {} : { durationSeconds }), result, ...(meter ? { meter } : {}), ...(focusedDrill ? { focusedDrill } : {}), ...(feel ? { feel } : {}), ...(limbFocus ? { limbFocus } : {}), ...(adaptation ? { adaptation } : {}), ...(variationId ? { variationId } : {}), ...(backingChallenge ? { backingChallenge } : {}), ...(notes ? { notes } : {}), ...(tags ? { tags } : {}), ...(voicePractice ? { voicePractice } : {}), ...(voiceFocus ? { voiceFocus } : {}), ...(voiceLayerCount ? { voiceLayerCount } : {}), ...(rudimentHandCheck === undefined ? {} : { rudimentHandCheck }), ...(transferFromPatternId ? { transferFromPatternId } : {}), ...(compactAnalysis ? { compactAnalysis } : {}), ...(tempoMap ? { tempoMap: tempoMap.slice(0, 64) } : {}), ...(includeTiming && round.hits?.length ? { hits: round.hits.slice(0, 600) } : {}), summaryOnly: true };
 }
 export function trainerStateForCloud(state: TrainerState): TrainerState {
   return {
@@ -239,6 +241,7 @@ export function parseTrainerState(raw: string | null): TrainerState {
           (round.uncertainDetections !== undefined && (!Number.isInteger(round.uncertainDetections) || round.uncertainDetections < 0 || round.uncertainDetections > 100000)) ||
           (round.inputClipped !== undefined && typeof round.inputClipped !== "boolean") ||
           (round.meter !== undefined && (typeof round.meter !== "string" || !/^(?:[1-9]|[12]\d|3[0-2])\/(?:2|4|8|16)$/.test(round.meter))) ||
+          (round.tempoMap !== undefined && (!Array.isArray(round.tempoMap) || round.tempoMap.length < 1 || round.tempoMap.length > 64 || !round.tempoMap.every(value => Number.isInteger(value) && value >= 40 && value <= 220))) ||
           (round.inputProfile !== undefined && (typeof round.inputProfile !== "string" || round.inputProfile.length > 200)) ||
           (round.timingCorrectionMs !== undefined && (!Number.isFinite(round.timingCorrectionMs) || Math.abs(round.timingCorrectionMs) > 250)) ||
           (round.timingCalibrated !== undefined && typeof round.timingCalibrated !== "boolean") ||
@@ -279,7 +282,7 @@ export function parseTrainerState(raw: string | null): TrainerState {
           (hit.handPlayed === undefined || hit.handPlayed === "R" || hit.handPlayed === "L") &&
           (hit.atMs === undefined || (Number.isFinite(hit.atMs) && hit.atMs >= -1000 && hit.atMs <= 3600000)) &&
           (hit.step === undefined || (Number.isInteger(hit.step) && hit.step >= 0 && hit.step <= 4096)) &&
-          (hit.repetition === undefined || (Number.isInteger(hit.repetition) && hit.repetition >= 0 && hit.repetition < 16))));
+          (hit.repetition === undefined || (Number.isInteger(hit.repetition) && hit.repetition >= 0 && hit.repetition < (round.durationSeconds ? 2000 : 16)))));
     })),
       latencyMs: Number.isFinite(value.latencyMs) ? Math.max(-200, Math.min(200, Number(value.latencyMs))) : 0, midiMap, deviceProfiles,
       ...(parseTrainerPortableRoutine(value.routine) ? { routine: parseTrainerPortableRoutine(value.routine)! } : {}),
@@ -287,7 +290,130 @@ export function parseTrainerState(raw: string | null): TrainerState {
       ...(parseTrainerPortableCoachFeedback(value.coachFeedback) ? { coachFeedback: parseTrainerPortableCoachFeedback(value.coachFeedback)! } : {}) };
   } catch { return { ...defaultTrainerState, midiMap: { ...DEFAULT_MIDI_MAP }, deviceProfiles: {} }; }
 }
-export function roundDurationMs(pattern: PracticePattern, bpm: number) { return pattern.beats * (pattern.subdivision / 4) * stepDurationMs(bpm, pattern.subdivision); }
+export function trainerMeasuresForPattern(pattern: PracticePattern, bpm: number): TrainerMeasureMap[] {
+  if (pattern.trainerMeasures?.length) {
+    const scale = bpm / Math.max(40, pattern.defaultBpm);
+    return pattern.trainerMeasures.map(measure => ({
+      ...measure,
+      bpm: Math.max(40, Math.min(220, Math.round(measure.bpm * scale))),
+    }));
+  }
+  const meterText = "meter" in pattern && typeof pattern.meter === "string" ? pattern.meter : "4/4";
+  const barCount = Number(meterText.match(/^(\d+)\s+bars?\b/i)?.[1] ?? 0);
+  const signature = meterText.match(/(\d+)\s*\/\s*(\d+)/);
+  const numerator = Number(signature?.[1] ?? 4), denominator = Number(signature?.[2] ?? 4);
+  const quarterBeatsPerBar = numerator * 4 / denominator;
+  const bars = barCount || Math.max(1, Math.ceil(pattern.beats / quarterBeatsPerBar));
+  const totalSteps = Math.max(1, Math.round(pattern.beats * pattern.subdivision / 4));
+  const result: TrainerMeasureMap[] = [];
+  let startStep = 0;
+  for (let index = 0; index < bars && startStep < totalSteps; index += 1) {
+    const idealEnd = index === bars - 1 ? totalSteps : Math.round((index + 1) * quarterBeatsPerBar * pattern.subdivision / 4);
+    const endStep = Math.min(totalSteps, Math.max(startStep + 1, idealEnd));
+    result.push({ startStep, stepCount: endStep - startStep, meter: `${numerator}/${denominator}`, bpm });
+    startStep = endStep;
+  }
+  if (!result.length) result.push({ startStep: 0, stepCount: totalSteps, meter: "4/4", bpm });
+  return result;
+}
+export function trainerPatternWithTempoRamp(pattern: PracticePattern, startBpm: number, endBpm: number): PracticePattern {
+  const measures = trainerMeasuresForPattern(pattern, startBpm);
+  const start = Math.max(40, Math.min(220, Math.round(startBpm)));
+  const end = Math.max(40, Math.min(220, Math.round(endBpm)));
+  return {
+    ...pattern,
+    defaultBpm: start,
+    trainerMeasures: measures.map((measure, index) => ({
+      ...measure,
+      bpm: measures.length < 2 ? start : Math.round(start + (end - start) * index / (measures.length - 1)),
+    })),
+  };
+}
+export function trainerPatternForTempoMap(pattern: PracticePattern, bpm: number, tempoMap?: number[]): PracticePattern {
+  const measures = trainerMeasuresForPattern(pattern, bpm);
+  if (!tempoMap?.length || tempoMap.length !== measures.length || !tempoMap.every(value => Number.isFinite(value))) return pattern;
+  return {
+    ...pattern,
+    defaultBpm: bpm,
+    trainerMeasures: measures.map((measure, index) => ({
+      ...measure,
+      bpm: Math.max(40, Math.min(220, Math.round(tempoMap[index]!))),
+    })),
+  };
+}
+export function trainerHistoryNotationFeedback(rounds: TrainerRound[], pattern: PracticePattern, maxRounds = 12) {
+  const recent = rounds
+    .filter(round => round.patternId === pattern.id && round.mode === "scored" && !!round.result && !!round.hits?.length && !round.inputClipped && !round.uncertainDetections)
+    .slice(0, Math.max(2, Math.min(20, maxRounds)));
+  const spots = new Map<string, { instrument: TrainerVoice; step: number; rounds: Set<string>; matched: number; missed: number; extras: number; offsetSum: number; offsetCount: number }>();
+  for (const round of recent) {
+    const roundPattern = trainerPatternForTempoMap(pattern, round.bpm, round.tempoMap);
+    const duration = Math.max(1, roundDurationMs(roundPattern, round.bpm));
+    for (const hit of round.hits ?? []) {
+      if (hit.transition === "landing") continue;
+      let step = hit.step;
+      if (!Number.isInteger(step) && hit.rating === "extra" && typeof hit.atMs === "number") {
+        const elapsed = ((hit.atMs % duration) + duration) % duration;
+        const lower = trainerStepAtElapsedMs(roundPattern, round.bpm, elapsed);
+        const before = trainerStepStartMs(roundPattern, round.bpm, lower);
+        const after = trainerStepStartMs(roundPattern, round.bpm, Math.min(Math.round(pattern.beats * pattern.subdivision / 4), lower + 1));
+        step = elapsed - before > after - elapsed ? Math.min(Math.round(pattern.beats * pattern.subdivision / 4) - 1, lower + 1) : lower;
+      }
+      if (!Number.isInteger(step) || step! < 0 || step! >= Math.round(pattern.beats * pattern.subdivision / 4)) continue;
+      const key = hit.instrument + ":" + step;
+      const spot = spots.get(key) ?? { instrument: hit.instrument, step: step!, rounds: new Set<string>(), matched: 0, missed: 0, extras: 0, offsetSum: 0, offsetCount: 0 };
+      spot.rounds.add(round.id);
+      if (hit.rating === "miss") spot.missed += 1;
+      else if (hit.rating === "extra") spot.extras += 1;
+      else {
+        spot.matched += 1;
+        if (typeof hit.offsetMs === "number") { spot.offsetSum += hit.offsetMs; spot.offsetCount += 1; }
+      }
+      spots.set(key, spot);
+    }
+  }
+  const feedback = [...spots.values()].filter(spot => spot.rounds.size >= 2).map(spot => {
+    const attempts = spot.matched + spot.missed;
+    const averageOffset = spot.offsetCount ? spot.offsetSum / spot.offsetCount : 0;
+    const review = attempts && spot.missed / attempts >= 0.25 ? "missed" as const
+      : spot.extras >= spot.rounds.size * 0.25 ? "violation" as const
+        : averageOffset <= -45 ? "early" as const
+          : averageOffset >= 45 ? "late" as const : "matched" as const;
+    return { instrument: spot.instrument, step: spot.step, review, count: spot.rounds.size };
+  });
+  return { feedback, roundCount: recent.length };
+}
+export function trainerStepStartMs(pattern: PracticePattern, bpm: number, step: number) {
+  const totalSteps = Math.max(1, Math.round(pattern.beats * pattern.subdivision / 4));
+  const target = Math.max(0, Math.min(totalSteps, step));
+  const measures = trainerMeasuresForPattern(pattern, bpm);
+  let elapsed = 0;
+  for (const measure of measures) {
+    const endStep = measure.startStep + measure.stepCount;
+    const stepMs = 60_000 / Math.max(40, measure.bpm) * 4 / pattern.subdivision;
+    if (target <= measure.startStep) return elapsed;
+    const consumed = Math.min(target, endStep) - measure.startStep;
+    elapsed += Math.max(0, consumed) * stepMs;
+    if (target < endStep) return elapsed;
+  }
+  return elapsed;
+}
+export function trainerStepAtElapsedMs(pattern: PracticePattern, bpm: number, elapsedMs: number) {
+  const measures = trainerMeasuresForPattern(pattern, bpm);
+  let elapsed = Math.max(0, elapsedMs);
+  for (const measure of measures) {
+    const stepMs = 60_000 / Math.max(40, measure.bpm) * 4 / pattern.subdivision;
+    const measureMs = measure.stepCount * stepMs;
+    if (elapsed < measureMs) return Math.min(measure.startStep + measure.stepCount - 1, measure.startStep + Math.floor(elapsed / stepMs));
+    elapsed -= measureMs;
+  }
+  const totalSteps = Math.max(1, Math.round(pattern.beats * pattern.subdivision / 4));
+  return totalSteps - 1;
+}
+export function roundDurationMs(pattern: PracticePattern, bpm: number) {
+  const totalSteps = Math.max(1, Math.round(pattern.beats * pattern.subdivision / 4));
+  return trainerStepStartMs(pattern, bpm, totalSteps);
+}
 export function articulationGraceSpacingMs(articulation: PatternHit["articulation"], bpm: number) {
   const quarterMs = 60000 / Math.max(40, bpm);
   if (articulation === "flam") return Math.round(Math.max(18, Math.min(55, quarterMs * 0.14)));
@@ -295,9 +421,13 @@ export function articulationGraceSpacingMs(articulation: PatternHit["articulatio
   return 0;
 }
 export function expectedRoundHits(pattern: PracticePattern, bpm: number, startAt: number, repetitions = 10, feel: TrainerFeel = "straight", options: { swingRatio?: number; pocketMs?: number } = {}) {
-  const stepMs = stepDurationMs(bpm, pattern.subdivision), duration = roundDurationMs(pattern, bpm);
+  const duration = roundDurationMs(pattern, bpm);
   const stepsPerBeat = pattern.subdivision / 4;
+  const measures = trainerMeasuresForPattern(pattern, bpm);
   const events = pattern.hits.flatMap((hit) => {
+    const measure = measures.find(item => hit.step >= item.startStep && hit.step < item.startStep + item.stepCount);
+    const measureBpm = measure?.bpm ?? bpm;
+    const stepMs = 60_000 / Math.max(40, measureBpm) * 4 / pattern.subdivision;
     const beatPosition = hit.step % stepsPerBeat;
     const swingOffset = (feel === "shuffle" || feel === "shuffle-laid-back")
       ? pattern.subdivision === 8 && beatPosition === 1 ? stepMs * 2 * ((options.swingRatio ?? 2 / 3) - 0.5)
@@ -305,16 +435,16 @@ export function expectedRoundHits(pattern: PracticePattern, bpm: number, startAt
       : 0;
     const pocketOffset = (feel === "laid-back" || feel === "shuffle-laid-back") && hit.instrument === "snare"
       ? Math.max(0, Math.min(80, options.pocketMs ?? 35)) : 0;
-    const baseAt = hit.step * stepMs + swingOffset + pocketOffset;
-    const graceSpacing = articulationGraceSpacingMs(hit.articulation ?? (hit.grace ? "flam" : undefined), bpm);
+    const baseAt = trainerStepStartMs(pattern, bpm, hit.step) + swingOffset + pocketOffset;
+    const graceSpacing = articulationGraceSpacingMs(hit.articulation ?? (hit.grace ? "flam" : undefined), measureBpm);
     const offsets = hit.grace ? [-graceSpacing]
       : hit.articulation === "flam" ? [-graceSpacing, 0]
       : hit.articulation === "drag" ? [-2 * graceSpacing, -graceSpacing, 0]
         : [0];
-    return offsets.map((offset) => ({ atOffset: baseAt + offset, hit, graceSpacing }));
+    return offsets.map((offset) => ({ atOffset: baseAt + offset, hit, measureBpm }));
   });
-  return Array.from({ length: repetitions }, (_, repetition) => events.map(({ atOffset, hit }) =>
-    ({ at: startAt + repetition * duration + atOffset, instrument: hit.instrument, accent: Boolean(hit.accent), sticking: hit.sticking, velocityTarget: hit.velocityTarget, articulation: hit.articulation, midiArticulationTarget: hit.midiArticulationTarget, articulationSpacingMs: hit.articulation || hit.grace ? articulationGraceSpacingMs(hit.articulation ?? "flam", bpm) : undefined, matched: false, step: hit.step, repetition }))).flat();
+  return Array.from({ length: repetitions }, (_, repetition) => events.map(({ atOffset, hit, measureBpm }) =>
+    ({ at: startAt + repetition * duration + atOffset, instrument: hit.instrument, accent: Boolean(hit.accent), sticking: hit.sticking, velocityTarget: hit.velocityTarget, articulation: hit.articulation, midiArticulationTarget: hit.midiArticulationTarget, articulationSpacingMs: hit.articulation || hit.grace ? articulationGraceSpacingMs(hit.articulation ?? "flam", measureBpm) : undefined, matched: false, step: hit.step, repetition }))).flat();
 }
 export function scoreTrainerHit(now: number, expected: Array<{ at: number; instrument: TrainerVoice; accent?: boolean; sticking?: PatternHit["sticking"]; velocityTarget?: number; articulation?: PatternHit["articulation"]; midiArticulationTarget?: PatternHit["midiArticulationTarget"]; articulationSpacingMs?: number; transition?: RatedHit["transition"]; feelZone?: RatedHit["feelZone"]; matched: boolean; step?: number; repetition?: number }>, instrument: TrainerVoice, latencyMs = 0, midiArticulation?: MidiArticulation, enforceMidiArticulation = false): RatedHit {
   const closest = findClosestExpected(now - latencyMs, expected, instrument, hit => {
