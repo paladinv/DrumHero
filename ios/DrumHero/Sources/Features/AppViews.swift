@@ -766,230 +766,232 @@ struct TrainerView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                NavigationLink("Sight reading") { SightReadingView(content: content) }
-                if let streak = assessmentRecheckStreak {
-                    Section("Assessment practice") {
-                        Text(streak >= 3 ? "Ready for a recheck · \(min(streak, 3))/3 consecutive scored rounds met the score, hit-match, and timing targets." : "\(min(streak, 3))/3 consecutive scored rounds met the score, hit-match, and timing targets. Keep practising, then return to your assessment.")
-                        Text("Each counted round needs at least 85 score, 85% matched hits, and 60 ms mean absolute timing error or lower, with the same input and calibration.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Round setup") {
-                    Picker("Skill focus", selection: $skillFocus) { ForEach(TrainerSkillFocus.allCases) { Text($0.rawValue).tag($0) } }
-                        .accessibilityIdentifier("trainer.skillFocus")
-                    Picker("Pattern", selection: $patternID) { ForEach(visiblePatterns) { Text(content.localized("pattern.\($0.id).name", fallback: $0.name, locale: locale)).tag($0.id) } }
-                    Picker("Mode", selection: $mode) { Text("Self-rated").tag("Self-rated"); Text("Scored").tag("Scored") }
-                    Picker("Practice adaptation", selection: $adaptation) {
-                        Text("Standard pattern").tag("Standard pattern")
-                        Text("Seated / no kick target").tag("Seated / no kick target").disabled(!pattern.hits.contains { $0.instrument != .kick })
-                        Text("One voice / reduced reach").tag("One voice / reduced reach")
-                    }
-                    if adaptation == "One voice / reduced reach" {
-                        Picker("Use this voice", selection: $adaptiveVoice) { ForEach(DrumVoice.allCases) { Text($0.title).tag($0) } }
-                    }
-                    if adaptation != "Standard pattern" {
-                        Text("Adapted rounds are saved separately and do not change standard pattern best scores.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Picker("Repetitions", selection: $repetitions) { ForEach([4, 8, 10, 16], id: \.self) { Text("\($0)").tag($0) } }
-                    Picker("Count-in", selection: $countInBeats) { ForEach([1, 2, 4], id: \.self) { Text("\($0) beat\($0 == 1 ? "" : "s")").tag($0) } }
-                    Stepper("Tempo · \(bpm) BPM", value: $bpm, in: 40...200)
-                }
-                Section("Input setup") {
-                    Picker("Input", selection: $inputMode) {
-                        Text("Touch pads").tag("Touch pads")
-                        Text("Microphone · one voice").tag("Microphone")
-                        Text("MIDI drum kit").tag("MIDI")
-                    }
-                    Text(inputMode == "Touch pads"
-                         ? "Touch scoring works without permissions or extra equipment."
-                         : inputMode == "Microphone"
-                            ? "Choose one voice, or calibrate five drums for experimental kit classification. Audio is analyzed on this device and is not recorded."
-                            : "Connect a USB or Bluetooth MIDI drum kit. Standard General MIDI drum notes are set by default and can be changed below.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if inputMode == "Microphone" {
-                    Section("Microphone setup") {
-                        Toggle("Experimental five-voice kit classification", isOn: $microphoneMultiVoice)
-                            .disabled(microphoneInput.isListening)
-                        if microphoneMultiVoice {
-                            Text(microphoneInput.canClassifyKit
-                                 ? "Calibrated kit classification is experimental. Uncertain strikes are skipped, and this signal has not been validated across kits or rooms."
-                                 : "To calibrate: turn this option off, enable the microphone, calibrate each drum below with six isolated strikes, stop the microphone, then turn kit classification on.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Picker("Score this voice", selection: $microphoneVoice) {
-                                ForEach(DrumVoice.allCases) { Text($0.title).tag($0) }
-                            }.onChange(of: microphoneVoice) { _, voice in microphoneInput.setVoice(voice) }
-                        }
-                        DisclosureGroup("Local kit voice profiles · \(microphoneInput.calibratedVoices.count)/5") {
-                            Text("Start microphone input in single-voice mode, then record six clear strikes per drum. The app stores spectral templates on this device, not audio recordings.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            ForEach(DrumVoice.allCases) { voice in
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(voice.title)
-                                        Text(microphoneInput.calibratedVoices.contains(voice) ? "Calibrated on this device" : "Needs six calibration strikes")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button(microphoneInput.calibratingVoice == voice ? "Calibrating \(microphoneInput.calibrationHitCount)/6" : "Calibrate") {
-                                        microphoneInput.calibrateVoice(voice)
-                                    }.disabled(!microphoneInput.isListening || controller.status == .playing || controller.status == .countIn || controller.status == .paused)
-                                }
-                            }
-                        }
-                        Button(microphoneInput.isListening ? "Stop microphone input" : microphoneMultiVoice ? "Enable experimental kit input" : "Enable microphone input",
-                               systemImage: microphoneInput.isListening ? "mic.slash" : "mic") {
-                            if microphoneInput.isListening {
-                                microphoneInput.stop()
-                            } else {
-                                Task {
-                                    try? await microphoneInput.start(voice: microphoneVoice, classifyVoices: microphoneMultiVoice) { voice, at in
-                                        controller.hit(voice, at: at,
-                                                       correctionMs: UserDefaults.standard.double(forKey: "drumHero.nativeInputOffset.microphone"))
-                                    }
-                                }
-                            }
-                        }.disabled(!microphoneInput.isListening && microphoneMultiVoice && !microphoneInput.canClassifyKit)
-                        Button("Measure room noise", systemImage: "waveform.path") {
-                            Task { await microphoneInput.calibrateRoomNoise() }
-                        }.disabled(!microphoneInput.isListening)
-                        LabeledContent("Sensitivity threshold", value: String(format: "%.3f", microphoneInput.threshold))
-                        Slider(value: $microphoneSensitivity, in: 0.005...0.2)
-                            .onChange(of: microphoneSensitivity) { _, value in microphoneInput.setSensitivity(value) }
-                            .accessibilityLabel("Microphone sensitivity")
-                        Text(microphoneInput.status).font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("trainer.microphone.status")
-                            .accessibilityAddTraits(.updatesFrequently)
-                        if microphoneInput.isListening && microphoneMultiVoice {
-                            Text("Calibrated voices: \(microphoneInput.calibratedVoices.count)/5 · uncertain strikes skipped: \(microphoneInput.uncertainStrikes)")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if !microphoneInput.lastVoiceMatch.isEmpty { Text("Latest voice signal: \(microphoneInput.lastVoiceMatch)").font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }
-                }
-                if inputMode == "MIDI" {
-                    Section("MIDI setup") {
-                        Button("Refresh MIDI devices", systemImage: "arrow.clockwise") {
-                            let sources = midiInput.refreshAvailableSources()
-                            if !sources.contains(where: { $0.id == selectedMidiSourceID }) { selectedMidiSourceID = sources.first?.id ?? "" }
-                        }
-                        if !midiInput.availableSources.isEmpty {
-                            Picker("MIDI device", selection: $selectedMidiSourceID) {
-                                ForEach(midiInput.availableSources) { source in Text(source.name).tag(source.id) }
-                            }
-                            Button("Connect selected device", systemImage: "cable.connector", action: connectSelectedMIDI)
-                        }
-                        Text(midiInput.status).font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("trainer.midi.status")
-                            .accessibilityAddTraits(.updatesFrequently)
-                        DisclosureGroup("Drum note mapping") {
-                            ForEach(DrumVoice.allCases) { voice in
-                                Picker("\(voice.title) note", selection: Binding(
-                                    get: { midiInput.noteNumbers[voice] ?? 0 },
-                                    set: { _ = midiInput.setNote($0, for: voice) }
-                                )) {
-                                    ForEach(0...127, id: \.self) { note in Text("\(note)").tag(note) }
-                                }.pickerStyle(.menu)
-                            }
-                            Button("Restore standard drum notes") { midiInput.restoreDefaultNotes() }
-                        }
-                    }
-                }
-                Section("Timing correction") {
-                    LabeledContent("Current input correction", value: "\(Int(inputMode == "MIDI" ? midiInputOffsetMs : inputMode == "Microphone" ? microphoneInputOffsetMs : touchInputOffsetMs)) ms")
-                    if inputMode == "MIDI" {
-                        Slider(value: Binding(get: { midiInputOffsetMs }, set: { NativeMIDICalibration.save($0, for: selectedMidiSourceID) }), in: -250...250, step: 5).accessibilityLabel("Selected MIDI device timing correction")
-                    } else if inputMode == "Microphone" {
-                        Slider(value: $microphoneInputOffsetMs, in: -250...250, step: 5).accessibilityLabel("Input timing correction")
-                    } else {
-                        Slider(value: $touchInputOffsetMs, in: -250...250, step: 5).accessibilityLabel("Input timing correction")
-                    }
-                    Text("Positive values move detected hits earlier in scoring. Tune this on the current device with a short scored round; this is a personal correction, not a certified latency measurement.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Section {
-                    if controller.status == .idle || (controller.status == .complete && !pendingRating) {
-                        Button("Start round", systemImage: "play.fill") { beginRound() }.disabled(savedRound)
-                    } else if controller.status == .paused {
-                        Button("Resume", systemImage: "play.fill") { controller.resume() }
-                    } else {
-                        Button("Pause", systemImage: "pause.fill") { controller.pause() }
-                    }
-                    if controller.status != .idle { Button("Reset round", systemImage: "arrow.counterclockwise", role: .destructive) { resetRound() } }
-                }
-                activeRepetitionSection
-                if mode == "Self-rated" && !ratings.isEmpty {
-                    Section("Ratings so far") { Text(ratings.map(\.title).joined(separator: " · ")) }
-                }
-                if let result = controller.result, mode == "Scored" {
-                    Section("Round result") {
-                        ResultCard(result: result)
-                        Text(roundPracticeAdvice ?? "Repeat the pattern at a comfortable tempo.").font(.subheadline)
-                            .accessibilityIdentifier("trainer.result.nextStep")
-                        if inputMode == "Microphone" && microphoneMultiVoice {
-                            Text(microphoneInput.uncertainStrikes > microphoneUncertainAtRoundStart
-                                 ? "This experimental round had uncertain strikes. The score is saved for review but excluded from Trainer progress and best-score history."
-                                 : "This experimental classifier has not been validated. The score is saved for review but excluded from Trainer progress and best-score history.")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                }
-                Section("Practice progress") {
-                    Text(recentProgressSummary).font(.subheadline)
-                    Text("Progress compares this pattern on the same input route and standard setup.").font(.caption).foregroundStyle(.secondary)
-                }
-                if controller.audioUnavailable { Section { Text("Audio unavailable; try visual counting and touch scoring.").foregroundStyle(.orange) } }
-            }
-            .navigationTitle("Trainer")
-            .onAppear {
-                if let id = initialPatternId, let selected = content.practicePatterns.first(where: { $0.id == id }) { patternID = id; bpm = min(220, max(40, initialBpm ?? selected.defaultBpm)) }
-                if initialAdaptation == "hands-only" { adaptation = "Seated / no kick target" }
-                if initialAdaptation == "single-voice" { adaptation = "One voice / reduced reach" }
-            }
-            .onChange(of: inputMode) { _, selected in if selected != "Microphone" { microphoneInput.stop() } }
+        NavigationStack { trainerScreen }
             .toolbar { TrainerSettingsToolbar() }
-            .confirmationDialog("How did that repetition feel?", isPresented: $pendingRating, titleVisibility: .visible) {
-                ForEach(TrainerRating.allCases) { rating in Button(rating.title) { record(rating) } }
-            }
-            .onChange(of: controller.status) { oldValue, newValue in
-                if mode == "Self-rated", oldValue == .playing, newValue == .complete { pendingRating = true }
-                if mode == "Scored", oldValue == .playing, newValue == .complete { saveScoredRound() }
-            }
-            .onChange(of: patternID) { _, _ in
-                if adaptation == "Seated / no kick target", !pattern.hits.contains(where: { $0.instrument != .kick }) { adaptation = "Standard pattern" }
-                resetRound()
-            }
-            .onChange(of: skillFocus) { _, _ in
-                if !visiblePatterns.contains(where: { $0.id == patternID }), let first = visiblePatterns.first {
-                    patternID = first.id
-                    bpm = first.defaultBpm
-                }
-                resetRound()
-            }
-            .onChange(of: mode) { _, _ in resetRound() }
-            .onChange(of: adaptation) { _, _ in resetRound() }
-            .onChange(of: adaptiveVoice) { _, _ in resetRound() }
-            .onChange(of: repetitions) { _, _ in resetRound() }
-            .onChange(of: countInBeats) { _, _ in resetRound() }
-            .onChange(of: bpm) { _, _ in resetRound() }
-            .onChange(of: inputMode) { _, newValue in
-                if newValue != "Microphone" { microphoneInput.stop() }
-                if newValue != "MIDI" { midiInput.stop() }
-                resetRound()
-            }
-            .onChange(of: microphoneVoice) { _, voice in microphoneInput.setVoice(voice) }
-            .onChange(of: selectedMidiSourceID) { _, _ in midiInput.stop(); resetRound() }
-            .onChange(of: scenePhase) { _, newPhase in
-                if newPhase != .active {
-                    controller.stopForInterruption()
-                    microphoneInput.stop()
-                    midiInput.stop()
+    }
+
+    private var trainerScreen: some View {
+        Form {
+            NavigationLink("Sight reading") { SightReadingView(content: content) }
+            if let streak = assessmentRecheckStreak {
+                Section("Assessment practice") {
+                    Text(streak >= 3 ? "Ready for a recheck · \(min(streak, 3))/3 consecutive scored rounds met the score, hit-match, and timing targets." : "\(min(streak, 3))/3 consecutive scored rounds met the score, hit-match, and timing targets. Keep practising, then return to your assessment.")
+                    Text("Each counted round needs at least 85 score, 85% matched hits, and 60 ms mean absolute timing error or lower, with the same input and calibration.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .onDisappear(perform: stopRoundInputs)
+            Section("Round setup") {
+                Picker("Skill focus", selection: $skillFocus) { ForEach(TrainerSkillFocus.allCases) { Text($0.rawValue).tag($0) } }
+                    .accessibilityIdentifier("trainer.skillFocus")
+                Picker("Pattern", selection: $patternID) { ForEach(visiblePatterns) { Text(content.localized("pattern.\($0.id).name", fallback: $0.name, locale: locale)).tag($0.id) } }
+                Picker("Mode", selection: $mode) { Text("Self-rated").tag("Self-rated"); Text("Scored").tag("Scored") }
+                Picker("Practice adaptation", selection: $adaptation) {
+                    Text("Standard pattern").tag("Standard pattern")
+                    Text("Seated / no kick target").tag("Seated / no kick target").disabled(!pattern.hits.contains { $0.instrument != .kick })
+                    Text("One voice / reduced reach").tag("One voice / reduced reach")
+                }
+                if adaptation == "One voice / reduced reach" {
+                    Picker("Use this voice", selection: $adaptiveVoice) { ForEach(DrumVoice.allCases) { Text($0.title).tag($0) } }
+                }
+                if adaptation != "Standard pattern" {
+                    Text("Adapted rounds are saved separately and do not change standard pattern best scores.").font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Repetitions", selection: $repetitions) { ForEach([4, 8, 10, 16], id: \.self) { Text("\($0)").tag($0) } }
+                Picker("Count-in", selection: $countInBeats) { ForEach([1, 2, 4], id: \.self) { Text("\($0) beat\($0 == 1 ? "" : "s")").tag($0) } }
+                Stepper("Tempo · \(bpm) BPM", value: $bpm, in: 40...200)
+            }
+            Section("Input setup") {
+                Picker("Input", selection: $inputMode) {
+                    Text("Touch pads").tag("Touch pads")
+                    Text("Microphone · one voice").tag("Microphone")
+                    Text("MIDI drum kit").tag("MIDI")
+                }
+                Text(inputMode == "Touch pads"
+                     ? "Touch scoring works without permissions or extra equipment."
+                     : inputMode == "Microphone"
+                        ? "Choose one voice, or calibrate five drums for experimental kit classification. Audio is analyzed on this device and is not recorded."
+                        : "Connect a USB or Bluetooth MIDI drum kit. Standard General MIDI drum notes are set by default and can be changed below.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if inputMode == "Microphone" {
+                Section("Microphone setup") {
+                    Toggle("Experimental five-voice kit classification", isOn: $microphoneMultiVoice)
+                        .disabled(microphoneInput.isListening)
+                    if microphoneMultiVoice {
+                        Text(microphoneInput.canClassifyKit
+                             ? "Calibrated kit classification is experimental. Uncertain strikes are skipped, and this signal has not been validated across kits or rooms."
+                             : "To calibrate: turn this option off, enable the microphone, calibrate each drum below with six isolated strikes, stop the microphone, then turn kit classification on.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Picker("Score this voice", selection: $microphoneVoice) {
+                            ForEach(DrumVoice.allCases) { Text($0.title).tag($0) }
+                        }.onChange(of: microphoneVoice) { _, voice in microphoneInput.setVoice(voice) }
+                    }
+                    DisclosureGroup("Local kit voice profiles · \(microphoneInput.calibratedVoices.count)/5") {
+                        Text("Start microphone input in single-voice mode, then record six clear strikes per drum. The app stores spectral templates on this device, not audio recordings.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(DrumVoice.allCases) { voice in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(voice.title)
+                                    Text(microphoneInput.calibratedVoices.contains(voice) ? "Calibrated on this device" : "Needs six calibration strikes")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(microphoneInput.calibratingVoice == voice ? "Calibrating \(microphoneInput.calibrationHitCount)/6" : "Calibrate") {
+                                    microphoneInput.calibrateVoice(voice)
+                                }.disabled(!microphoneInput.isListening || controller.status == .playing || controller.status == .countIn || controller.status == .paused)
+                            }
+                        }
+                    }
+                    Button(microphoneInput.isListening ? "Stop microphone input" : microphoneMultiVoice ? "Enable experimental kit input" : "Enable microphone input",
+                           systemImage: microphoneInput.isListening ? "mic.slash" : "mic") {
+                        if microphoneInput.isListening {
+                            microphoneInput.stop()
+                        } else {
+                            Task {
+                                try? await microphoneInput.start(voice: microphoneVoice, classifyVoices: microphoneMultiVoice) { voice, at in
+                                    controller.hit(voice, at: at,
+                                                   correctionMs: UserDefaults.standard.double(forKey: "drumHero.nativeInputOffset.microphone"))
+                                }
+                            }
+                        }
+                    }.disabled(!microphoneInput.isListening && microphoneMultiVoice && !microphoneInput.canClassifyKit)
+                    Button("Measure room noise", systemImage: "waveform.path") {
+                        Task { await microphoneInput.calibrateRoomNoise() }
+                    }.disabled(!microphoneInput.isListening)
+                    LabeledContent("Sensitivity threshold", value: String(format: "%.3f", microphoneInput.threshold))
+                    Slider(value: $microphoneSensitivity, in: 0.005...0.2)
+                        .onChange(of: microphoneSensitivity) { _, value in microphoneInput.setSensitivity(value) }
+                        .accessibilityLabel("Microphone sensitivity")
+                    Text(microphoneInput.status).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("trainer.microphone.status")
+                        .accessibilityAddTraits(.updatesFrequently)
+                    if microphoneInput.isListening && microphoneMultiVoice {
+                        Text("Calibrated voices: \(microphoneInput.calibratedVoices.count)/5 · uncertain strikes skipped: \(microphoneInput.uncertainStrikes)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if !microphoneInput.lastVoiceMatch.isEmpty { Text("Latest voice signal: \(microphoneInput.lastVoiceMatch)").font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            if inputMode == "MIDI" {
+                Section("MIDI setup") {
+                    Button("Refresh MIDI devices", systemImage: "arrow.clockwise") {
+                        let sources = midiInput.refreshAvailableSources()
+                        if !sources.contains(where: { $0.id == selectedMidiSourceID }) { selectedMidiSourceID = sources.first?.id ?? "" }
+                    }
+                    if !midiInput.availableSources.isEmpty {
+                        Picker("MIDI device", selection: $selectedMidiSourceID) {
+                            ForEach(midiInput.availableSources) { source in Text(source.name).tag(source.id) }
+                        }
+                        Button("Connect selected device", systemImage: "cable.connector", action: connectSelectedMIDI)
+                    }
+                    Text(midiInput.status).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("trainer.midi.status")
+                        .accessibilityAddTraits(.updatesFrequently)
+                    DisclosureGroup("Drum note mapping") {
+                        ForEach(DrumVoice.allCases) { voice in
+                            Picker("\(voice.title) note", selection: Binding(
+                                get: { midiInput.noteNumbers[voice] ?? 0 },
+                                set: { _ = midiInput.setNote($0, for: voice) }
+                            )) {
+                                ForEach(0...127, id: \.self) { note in Text("\(note)").tag(note) }
+                            }.pickerStyle(.menu)
+                        }
+                        Button("Restore standard drum notes") { midiInput.restoreDefaultNotes() }
+                    }
+                }
+            }
+            Section("Timing correction") {
+                LabeledContent("Current input correction", value: "\(Int(inputMode == "MIDI" ? midiInputOffsetMs : inputMode == "Microphone" ? microphoneInputOffsetMs : touchInputOffsetMs)) ms")
+                if inputMode == "MIDI" {
+                    Slider(value: Binding(get: { midiInputOffsetMs }, set: { NativeMIDICalibration.save($0, for: selectedMidiSourceID) }), in: -250...250, step: 5).accessibilityLabel("Selected MIDI device timing correction")
+                } else if inputMode == "Microphone" {
+                    Slider(value: $microphoneInputOffsetMs, in: -250...250, step: 5).accessibilityLabel("Input timing correction")
+                } else {
+                    Slider(value: $touchInputOffsetMs, in: -250...250, step: 5).accessibilityLabel("Input timing correction")
+                }
+                Text("Positive values move detected hits earlier in scoring. Tune this on the current device with a short scored round; this is a personal correction, not a certified latency measurement.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                if controller.status == .idle || (controller.status == .complete && !pendingRating) {
+                    Button("Start round", systemImage: "play.fill") { beginRound() }.disabled(savedRound)
+                } else if controller.status == .paused {
+                    Button("Resume", systemImage: "play.fill") { controller.resume() }
+                } else {
+                    Button("Pause", systemImage: "pause.fill") { controller.pause() }
+                }
+                if controller.status != .idle { Button("Reset round", systemImage: "arrow.counterclockwise", role: .destructive) { resetRound() } }
+            }
+            activeRepetitionSection
+            if mode == "Self-rated" && !ratings.isEmpty {
+                Section("Ratings so far") { Text(ratings.map(\.title).joined(separator: " · ")) }
+            }
+            if let result = controller.result, mode == "Scored" {
+                Section("Round result") {
+                    ResultCard(result: result)
+                    Text(roundPracticeAdvice ?? "Repeat the pattern at a comfortable tempo.").font(.subheadline)
+                        .accessibilityIdentifier("trainer.result.nextStep")
+                    if inputMode == "Microphone" && microphoneMultiVoice {
+                        Text(microphoneInput.uncertainStrikes > microphoneUncertainAtRoundStart
+                             ? "This experimental round had uncertain strikes. The score is saved for review but excluded from Trainer progress and best-score history."
+                             : "This experimental classifier has not been validated. The score is saved for review but excluded from Trainer progress and best-score history.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
+            Section("Practice progress") {
+                Text(recentProgressSummary).font(.subheadline)
+                Text("Progress compares this pattern on the same input route and standard setup.").font(.caption).foregroundStyle(.secondary)
+            }
+            if controller.audioUnavailable { Section { Text("Audio unavailable; try visual counting and touch scoring.").foregroundStyle(.orange) } }
         }
+        .navigationTitle("Trainer")
+        .onAppear {
+            if let id = initialPatternId, let selected = content.practicePatterns.first(where: { $0.id == id }) { patternID = id; bpm = min(220, max(40, initialBpm ?? selected.defaultBpm)) }
+            if initialAdaptation == "hands-only" { adaptation = "Seated / no kick target" }
+            if initialAdaptation == "single-voice" { adaptation = "One voice / reduced reach" }
+        }
+        .onChange(of: inputMode) { _, selected in if selected != "Microphone" { microphoneInput.stop() } }
+        .confirmationDialog("How did that repetition feel?", isPresented: $pendingRating, titleVisibility: .visible) {
+            ForEach(TrainerRating.allCases) { rating in Button(rating.title) { record(rating) } }
+        }
+        .onChange(of: controller.status) { oldValue, newValue in
+            if mode == "Self-rated", oldValue == .playing, newValue == .complete { pendingRating = true }
+            if mode == "Scored", oldValue == .playing, newValue == .complete { saveScoredRound() }
+        }
+        .onChange(of: patternID) { _, _ in
+            if adaptation == "Seated / no kick target", !pattern.hits.contains(where: { $0.instrument != .kick }) { adaptation = "Standard pattern" }
+            resetRound()
+        }
+        .onChange(of: skillFocus) { _, _ in
+            if !visiblePatterns.contains(where: { $0.id == patternID }), let first = visiblePatterns.first {
+                patternID = first.id
+                bpm = first.defaultBpm
+            }
+            resetRound()
+        }
+        .onChange(of: mode) { _, _ in resetRound() }
+        .onChange(of: adaptation) { _, _ in resetRound() }
+        .onChange(of: adaptiveVoice) { _, _ in resetRound() }
+        .onChange(of: repetitions) { _, _ in resetRound() }
+        .onChange(of: countInBeats) { _, _ in resetRound() }
+        .onChange(of: bpm) { _, _ in resetRound() }
+        .onChange(of: inputMode) { _, newValue in
+            if newValue != "Microphone" { microphoneInput.stop() }
+            if newValue != "MIDI" { midiInput.stop() }
+            resetRound()
+        }
+        .onChange(of: microphoneVoice) { _, voice in microphoneInput.setVoice(voice) }
+        .onChange(of: selectedMidiSourceID) { _, _ in midiInput.stop(); resetRound() }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active {
+                controller.stopForInterruption()
+                microphoneInput.stop()
+                midiInput.stop()
+            }
+        }
+        .onDisappear(perform: stopRoundInputs)
     }
 
     private func beginRound() {
