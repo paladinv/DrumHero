@@ -114,7 +114,7 @@ export const TrainerPatternBrowser = memo(function TrainerPatternBrowser({ patte
       {recentPatterns.length > 0 && <div className="trainer-pattern-recent"><span>Recent:</span>{recentPatterns.slice(0, 4).map(item => <button key={item.id} type="button" className="button-secondary" disabled={disabled} onClick={() => choose(item)}>{nameFor(item)}</button>)}</div>}
     </div>
     <p className="trainer-pattern-count" aria-live="polite">{ready ? `${visible.length} pattern${visible.length === 1 ? "" : "s"} found` : "Loading saved patterns…"}</p>
-    <ul className="trainer-pattern-results">
+    <ul className="trainer-pattern-results" tabIndex={0} aria-label="Pattern results">
       {visible.slice(0, 80).map(item => <li key={item.id}>
         <button type="button" className={`trainer-pattern-choice${item.id === selectedId ? " is-selected" : ""}`} aria-pressed={item.id === selectedId} disabled={disabled} onClick={() => choose(item)}>
           <strong>{nameFor(item)}</strong><span>{kindOf(item, rudimentIds)} · {item.level} · {meterOf(item)}</span>
