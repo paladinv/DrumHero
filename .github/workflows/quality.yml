@@ -11,6 +11,10 @@ on:
         description: Generate Linux visual baselines as an artifact
         type: boolean
         default: false
+      diagnose_browser_tests:
+        description: Reproduce the previously failing browser tests
+        type: boolean
+        default: false
 jobs:
   qa-fast:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -25,7 +29,7 @@ jobs:
       - run: PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers npx playwright install --with-deps chromium
       - run: npm run qa:fast
   qa-full:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.refresh_linux_visuals)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.refresh_linux_visuals && !inputs.diagnose_browser_tests)
     runs-on: ubuntu-latest
     env:
       PLAYWRIGHT_WORKERS: 2
@@ -38,6 +42,36 @@ jobs:
       - run: npm ci
       - run: PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers npx playwright install --with-deps chromium webkit
       - run: npm run qa:full
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: full-qa-browser-results
+          path: output/playwright/
+          if-no-files-found: ignore
+          retention-days: 7
+  browser-diagnostics:
+    if: github.event_name == 'workflow_dispatch' && inputs.diagnose_browser_tests
+    runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_WORKERS: 2
+      PLAYWRIGHT_BROWSERS_PATH: .playwright-browsers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run build
+      - run: npx playwright test tests/e2e/trainer.spec.ts tests/e2e/improvisation.spec.ts tests/e2e/song-library-next.spec.ts tests/e2e/theme.spec.ts --grep 'sticking practice, voice layers|announces handoffs once|saves and restores practice presets|dark theme has no serious|MIDI and audio input offer' --project=chromium --project=webkit --project=mobile-chromium --retries=0 --repeat-each=2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-diagnostics
+          path: output/playwright/
+          if-no-files-found: ignore
+          retention-days: 7
   linux-visual-baselines:
     if: github.event_name == 'workflow_dispatch' && inputs.refresh_linux_visuals
     runs-on: ubuntu-latest
