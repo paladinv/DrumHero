@@ -1397,7 +1397,8 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
     return () => { delete window.render_game_to_text; delete window.advanceTime; };
   }, [bpm, countIn, lastHit, pattern.name, repetitions, step, tick, trainerMode]);
 
-  const settingsLocked = (phase !== "idle" && phase !== "complete") || rehearsalSeconds !== null;
+  const trainerReady = trainerPreferencesLoaded && hydrated && progressHydrated;
+  const settingsLocked = !trainerReady || (phase !== "idle" && phase !== "complete") || rehearsalSeconds !== null;
   const activeSetlist = setlists.find((item) => item.id === activeSetlistId);
   const setlistPatterns = activeSetlist ? getSetlistPatterns(activeSetlist, librarySongs) : [];
   const nextSetlistPattern = setlistPatterns[setlistIndex + 1];
@@ -1960,7 +1961,7 @@ export function DrumTrainer({ initialPatternId, initialBpm, openDeviceSetup = fa
   const linkedSong = linkedParts ? librarySongs.find(song => song.id === linkedParts[1]) : undefined;
   if (linkedSong?.sections.some(section => section.id === linkedParts?.[2] && section.parts.some(part => part.id === linkedParts?.[3]))) return <SongLinkedPractice patternId={patternId} engine="trainer" targetBpm={bpm} />;
 
-  return <div className={`trainer-layout${focusView && phase !== "idle" && phase !== "complete" ? " trainer-focus-active" : ""}`}>
+  return <div data-trainer-ready={trainerReady} className={`trainer-layout${focusView && phase !== "idle" && phase !== "complete" ? " trainer-focus-active" : ""}`}>
     {assessmentFollowUp && <aside className="trainer-practice-plan" role="status"><span className="eyebrow">Assessment practice</span><strong>{assessmentReadiness?.ready ? "Ready for a recheck" : "Build a reliable practice streak"}</strong><p>{assessmentReadiness ? `${Math.min(assessmentReadiness.consecutive, 3)}/3 consecutive scored rounds meet the targets: score and matched hits ≥85%, timing error ≤60 ms. Latest: ${assessmentReadiness.latestScore ?? "—"} score, ${assessmentReadiness.latestAccuracy ?? "—"}% matched, ${assessmentReadiness.latestTimingMs === null ? "—" : `${Math.round(assessmentReadiness.latestTimingMs)} ms`} timing error.` : initialPatternId && patternId !== initialPatternId ? "This recheck tracks the recommended pattern. Select it again in Round setup to continue the streak." : "Practice this groove in scored mode. Three reliable rounds will make the follow-up check available."} Your practice scores stay in Trainer.</p><Link className="button-secondary" href="/assessment">{assessmentReadiness?.ready ? "Return to assessment for a recheck" : "Return to assessment"}</Link></aside>}
     <nav className="trainer-section-nav" aria-label={t("Trainer")}>
       <a href="#trainer-setup">{t("Trainer")}</a><a href="#trainer-playing">{t("Practice")}</a><a href="#trainer-progress">{t("Progress")}</a>

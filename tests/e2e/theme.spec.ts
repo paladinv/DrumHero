@@ -58,6 +58,7 @@ test("dark theme has no serious or critical accessibility violations on core pag
 
   for (const route of ["/", "/learn", "/practice", "/trainer", "/song-library", "/song-builder", "/progress"]) {
     await page.goto(route);
+    if (route === "/") await expect(page.getByRole("button", { name: "Start full session" })).toBeEnabled();
     const results = await new AxeBuilder({ page }).analyze();
     const serious = results.violations
       .filter((violation) => ["serious", "critical"].includes(violation.impact ?? ""))

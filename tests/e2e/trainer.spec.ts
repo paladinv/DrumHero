@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 
-test.beforeEach(async ({ page }) => { await page.goto("/trainer?pattern=single-stroke"); });
+test.beforeEach(async ({ page }) => {
+  await page.goto("/trainer?pattern=single-stroke");
+  await expect(page.locator("[data-trainer-ready]")).toHaveAttribute("data-trainer-ready", "true");
+});
 
 test("guided entry offers an easy start and a custom section arrangement", async ({ page }) => {
   await expect(page.getByRole("group", { name: "Choose how to practise" })).toBeVisible();
