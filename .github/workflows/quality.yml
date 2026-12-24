@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "0 9 * * *"
   workflow_dispatch:
+    inputs:
+      refresh_linux_visuals:
+        description: Generate Linux visual baselines as an artifact
+        type: boolean
+        default: false
 jobs:
   qa-fast:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -20,8 +25,10 @@ jobs:
       - run: PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers npx playwright install --with-deps chromium
       - run: npm run qa:fast
   qa-full:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.refresh_linux_visuals)
+    runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_WORKERS: 2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,8 +36,28 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers npx playwright install chromium webkit
+      - run: PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers npx playwright install --with-deps chromium webkit
       - run: npm run qa:full
+  linux-visual-baselines:
+    if: github.event_name == 'workflow_dispatch' && inputs.refresh_linux_visuals
+    runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_WORKERS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:e2e:visual -- --update-snapshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-visual-baselines
+          path: tests/e2e/__screenshots__/visual.spec.ts-snapshots/*-linux.png
+          if-no-files-found: error
   mobile-ios:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: macos-latest
